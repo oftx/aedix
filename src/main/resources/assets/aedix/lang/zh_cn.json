@@ -1,0 +1,4 @@
+{
+  "aedix.name": "Aedix",
+  "aedix.status.initialized": "Aedix 已初始化（MCP %s，监听 %s:%d）"
+}

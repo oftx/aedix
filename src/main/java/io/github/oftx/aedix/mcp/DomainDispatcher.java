@@ -164,18 +164,45 @@ public final class DomainDispatcher {
         String layerId = reqString(args, "layer_id");
         Long expectedRevision = optLong(args, "expected_revision");
         boolean replaceLayer = optBool(args, "replace_layer", true);
+        boolean autoConnect = optBool(args, "auto_connect", false);
+        boolean includeWorldNeighbors = optBool(args, "include_world_neighbors", false);
+        boolean preserveExplicitStates = optBool(args, "preserve_explicit_states", true);
+
+        Map<BlockCoord, String> blocksToStage = result.blocks();
+        AedixService.AutoConnectWithWorldResult autoConnectRes = null;
+        if (autoConnect && !blocksToStage.isEmpty()) {
+            Map<BlockCoord, String> sceneContext = replaceLayer
+                    ? service.scene().mergedBlocksExcludingLayer(layerId)
+                    : service.scene().mergedBlocks();
+            autoConnectRes = service.autoConnectBlocks(
+                    blocksToStage,
+                    sceneContext,
+                    region,
+                    origin,
+                    includeWorldNeighbors,
+                    preserveExplicitStates
+            );
+            blocksToStage = autoConnectRes.result().updatedLayerBlocks();
+        }
 
         Map<String, Object> staged = new LinkedHashMap<>(service.scene().previewBlockMap(
                 opId,
                 expectedRevision,
                 layerId,
                 replaceLayer,
-                result.blocks(),
+                blocksToStage,
                 sel,
                 origin,
                 "script.run_script",
                 List.of()
         ));
+        if (autoConnectRes != null) {
+            staged.put("auto_connected", true);
+            staged.put("total_states_fixed", autoConnectRes.result().totalUpdated());
+            staged.put("chests_updated", autoConnectRes.result().chestsUpdated());
+            staged.put("include_world_neighbors", includeWorldNeighbors);
+            staged.put("world_neighbors_sampled", autoConnectRes.worldNeighborsSampled());
+        }
         staged.put("steps_executed", result.stepsExecuted());
         staged.put("elapsed_ms", result.elapsedMs());
         staged.put("logs", result.logs());
@@ -238,9 +265,12 @@ public final class DomainDispatcher {
         String opId = reqString(args, "op_id");
         String layerId = reqString(args, "layer_id");
         Long expectedRevision = optLong(args, "expected_revision");
+        boolean includeWorldNeighbors = optBool(args, "include_world_neighbors", false);
+        boolean preserveExplicitStates = optBool(args, "preserve_explicit_states", false);
 
         SelectionState sel = service.selection().snapshot();
         RegionBox region = sel.region().orElse(null);
+        BlockCoord origin = service.effectiveOrigin();
 
         Map<BlockCoord, String> layerBlocks = service.scene().layerBlocks(layerId);
         if (layerBlocks.isEmpty()) {
@@ -248,7 +278,15 @@ public final class DomainDispatcher {
                     "Layer '" + layerId + "' does not exist or is empty");
         }
         Map<BlockCoord, String> fullContext = service.scene().mergedBlocks();
-        AutoConnector.AutoConnectResult fixed = AutoConnector.connect(layerBlocks, fullContext, region);
+        AedixService.AutoConnectWithWorldResult fixedWithWorld = service.autoConnectBlocks(
+                layerBlocks,
+                fullContext,
+                region,
+                origin,
+                includeWorldNeighbors,
+                preserveExplicitStates
+        );
+        AutoConnector.AutoConnectResult fixed = fixedWithWorld.result();
 
         Map<String, Object> staged = new LinkedHashMap<>(service.scene().previewBlockMap(
                 opId,
@@ -257,7 +295,7 @@ public final class DomainDispatcher {
                 true,
                 fixed.updatedLayerBlocks(),
                 sel,
-                service.effectiveOrigin(),
+                origin,
                 "geometry.auto_connect",
                 List.of()
         ));
@@ -266,7 +304,11 @@ public final class DomainDispatcher {
         staged.put("walls_updated", fixed.wallsUpdated());
         staged.put("panes_updated", fixed.panesUpdated());
         staged.put("doors_completed", fixed.doorsCompleted());
+        staged.put("chests_updated", fixed.chestsUpdated());
         staged.put("total_states_fixed", fixed.totalUpdated());
+        staged.put("include_world_neighbors", includeWorldNeighbors);
+        staged.put("preserve_explicit_states", preserveExplicitStates);
+        staged.put("world_neighbors_sampled", fixedWithWorld.worldNeighborsSampled());
         return staged;
     }
 
@@ -361,7 +403,7 @@ public final class DomainDispatcher {
                                 "action", "run_script",
                                 "description", "Execute a sandboxed Aedix script and stage resulting blocks into a layer preview.",
                                 "required", List.of("script", "op_id", "layer_id"),
-                                "optional", List.of("expected_revision", "replace_layer (default true)", "dry_run (default false)", "max_steps", "timeout_ms")
+                                "optional", List.of("expected_revision", "replace_layer (default true)", "dry_run (default false)", "auto_connect (default false)", "include_world_neighbors (default false)", "preserve_explicit_states (default true)", "max_steps", "timeout_ms")
                         )
                 )
         );
@@ -386,9 +428,9 @@ public final class DomainDispatcher {
                         ),
                         Map.of(
                                 "action", "auto_connect",
-                                "description", "Fix stairs shapes (inner/outer corners), fences, walls, glass panes/iron bars, and double-tall doors in a committed layer. Stages a preview.",
+                                "description", "Fix stairs shapes (inner/outer corners), fences, walls, glass panes/iron bars, double-tall doors, and double chests in a committed layer. Optionally samples live-world neighbors for local renovations. Stages a preview.",
                                 "required", List.of("op_id", "layer_id"),
-                                "optional", List.of("expected_revision")
+                                "optional", List.of("expected_revision", "include_world_neighbors (default false)", "preserve_explicit_states (default false)")
                         )
                 )
         );

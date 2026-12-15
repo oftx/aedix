@@ -9,6 +9,8 @@ import io.github.oftx.aedix.core.build.RollbackStore.RollbackSnapshot;
 import io.github.oftx.aedix.core.config.AedixConfig;
 import io.github.oftx.aedix.core.export.LitematicReader;
 import io.github.oftx.aedix.core.export.LitematicWriter;
+import io.github.oftx.aedix.core.geometry.AutoConnector;
+import io.github.oftx.aedix.core.geometry.BlockStateUtil;
 import io.github.oftx.aedix.core.hologram.HologramSettings;
 import io.github.oftx.aedix.core.model.BlockCoord;
 import io.github.oftx.aedix.core.model.RegionBox;
@@ -24,6 +26,7 @@ import io.github.oftx.aedix.world.WorldReader;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -575,7 +578,90 @@ public final class AedixService {
         );
     }
 
+    public record AutoConnectWithWorldResult(
+            AutoConnector.AutoConnectResult result,
+            int worldNeighborsSampled
+    ) {
+    }
+
+    /**
+     * Samples live-world blocks at the given scene-local coordinates in a single main-thread batch.
+     * Gracefully returns an empty map when no world is loaded (e.g. headless/unit tests).
+     */
+    public Map<BlockCoord, String> sampleWorldNeighbors(Set<BlockCoord> localCoords, BlockCoord origin) {
+        if (localCoords == null || localCoords.isEmpty() || worldReader == null) {
+            return Map.of();
+        }
+        BlockCoord safeOrigin = origin == null ? new BlockCoord(0, 0, 0) : origin;
+        return dispatcher.callOnMainThread(() -> {
+            if (!worldReader.isWorldLoaded()) {
+                return Map.of();
+            }
+            int minY = worldReader.minBuildY();
+            int maxY = worldReader.maxBuildY();
+            Map<BlockCoord, String> sampled = new HashMap<>();
+            for (BlockCoord local : localCoords) {
+                BlockCoord worldPos = new BlockCoord(
+                        safeOrigin.x() + local.x(),
+                        safeOrigin.y() + local.y(),
+                        safeOrigin.z() + local.z()
+                );
+                if (worldPos.y() < minY || worldPos.y() > maxY || !worldReader.isChunkLoaded(worldPos)) {
+                    continue;
+                }
+                String state = worldReader.getBlockStateString(worldPos);
+                if (state != null && !state.isBlank() && !BlockStateUtil.isAir(state)) {
+                    sampled.put(local, state);
+                }
+            }
+            return sampled;
+        }, config.mainThreadTimeoutMs());
+    }
+
+    /**
+     * Runs {@link AutoConnector} over {@code targetBlocks} with strict context precedence:
+     * {@code targetBlocks > sceneContext > liveWorldNeighbors}.
+     */
+    public AutoConnectWithWorldResult autoConnectBlocks(
+            Map<BlockCoord, String> targetBlocks,
+            Map<BlockCoord, String> sceneContext,
+            RegionBox selectionRegion,
+            BlockCoord origin,
+            boolean includeWorldNeighbors,
+            boolean preserveExplicitStates
+    ) {
+        Map<BlockCoord, String> combinedContext = new HashMap<>();
+        int worldSampled = 0;
+        if (includeWorldNeighbors) {
+            Set<BlockCoord> needed = AutoConnector.collectWorldNeighborCoords(targetBlocks, sceneContext);
+            if (!needed.isEmpty()) {
+                Map<BlockCoord, String> worldNeighbors = sampleWorldNeighbors(needed, origin);
+                combinedContext.putAll(worldNeighbors);
+                worldSampled = worldNeighbors.size();
+            }
+        }
+        if (sceneContext != null) {
+            combinedContext.putAll(sceneContext);
+        }
+        AutoConnector.AutoConnectResult fixed = AutoConnector.connect(
+                targetBlocks,
+                combinedContext,
+                selectionRegion,
+                preserveExplicitStates
+        );
+        return new AutoConnectWithWorldResult(fixed, worldSampled);
+    }
+
     public Map<String, Object> applyToWorld(Long expectedRevision, Integer blocksPerTick) {
+        return applyToWorld(expectedRevision, blocksPerTick, false, false);
+    }
+
+    public Map<String, Object> applyToWorld(
+            Long expectedRevision,
+            Integer blocksPerTick,
+            boolean autoConnect,
+            boolean includeWorldNeighbors
+    ) {
         if (worldReader == null || worldBuilder == null) {
             throw new AedixException(ErrorCode.NO_WORLD, "WorldBuilder is not bound in this environment");
         }
@@ -593,7 +679,43 @@ public final class AedixService {
             if (!worldReader.isWorldLoaded() || !worldBuilder.isAvailable()) {
                 throw new AedixException(ErrorCode.NO_WORLD, "No Minecraft world is currently loaded");
             }
-            BuildPlanner.BuildPlan plan = BuildPlanner.plan(sel, origin, blocks, worldReader);
+            Map<BlockCoord, String> effectiveBlocks = blocks;
+            int statesFixed = 0;
+            int worldNeighborsSampled = 0;
+            if (autoConnect && !blocks.isEmpty()) {
+                Map<BlockCoord, String> combinedContext = new HashMap<>();
+                if (includeWorldNeighbors) {
+                    Set<BlockCoord> needed = AutoConnector.collectWorldNeighborCoords(blocks, blocks);
+                    int minY = worldReader.minBuildY();
+                    int maxY = worldReader.maxBuildY();
+                    for (BlockCoord local : needed) {
+                        BlockCoord worldPos = new BlockCoord(
+                                origin.x() + local.x(),
+                                origin.y() + local.y(),
+                                origin.z() + local.z()
+                        );
+                        if (worldPos.y() < minY || worldPos.y() > maxY || !worldReader.isChunkLoaded(worldPos)) {
+                            continue;
+                        }
+                        String state = worldReader.getBlockStateString(worldPos);
+                        if (state != null && !state.isBlank() && !BlockStateUtil.isAir(state)) {
+                            combinedContext.put(local, state);
+                            worldNeighborsSampled++;
+                        }
+                    }
+                }
+                combinedContext.putAll(blocks);
+                AutoConnector.AutoConnectResult fixed = AutoConnector.connect(
+                        blocks,
+                        combinedContext,
+                        sel.region().orElse(null),
+                        true
+                );
+                effectiveBlocks = fixed.updatedLayerBlocks();
+                statesFixed = fixed.totalUpdated();
+            }
+
+            BuildPlanner.BuildPlan plan = BuildPlanner.plan(sel, origin, effectiveBlocks, worldReader);
             String snapshotId = "";
             if (!plan.originalBlocks().isEmpty()) {
                 RollbackSnapshot snap = rollbackStore.record(worldReader.currentDimensionId(), plan.originalBlocks());
@@ -610,6 +732,12 @@ public final class AedixService {
             out.put("skipped_matching", plan.skippedMatching());
             if (plan.skippedUnloaded() > 0) {
                 out.put("skipped_unloaded", plan.skippedUnloaded());
+            }
+            if (autoConnect) {
+                out.put("auto_connected", true);
+                out.put("auto_connect_states_fixed", statesFixed);
+                out.put("include_world_neighbors", includeWorldNeighbors);
+                out.put("world_neighbors_sampled", worldNeighborsSampled);
             }
             out.put("blocks_per_tick", worldBuilder.commandsPerTick());
             out.put("tick_interval", worldBuilder.tickInterval());

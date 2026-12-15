@@ -92,6 +92,19 @@ public final class VoxelScene {
             SelectionState selection,
             BlockCoord origin
     ) {
+        return previewOps(opId, expectedRevision, layerId, replaceLayer, ops, selection, origin, null);
+    }
+
+    public synchronized Map<String, Object> previewOps(
+            String opId,
+            Long expectedRevision,
+            String layerId,
+            boolean replaceLayer,
+            List<VoxelOp> ops,
+            SelectionState selection,
+            BlockCoord origin,
+            java.util.function.Function<Map<BlockCoord, String>, Map<BlockCoord, String>> postProcessor
+    ) {
         String cleanOpId = requireOpId(opId);
         OpReceipt existing = opReceipts.get(cleanOpId);
         if (existing != null) {
@@ -126,6 +139,12 @@ public final class VoxelScene {
         List<String> warnings = new ArrayList<>();
         for (VoxelOp op : ops) {
             applyOp(op, proposed, region, safeOrigin, selection);
+        }
+        if (postProcessor != null) {
+            Map<BlockCoord, String> processed = postProcessor.apply(Collections.unmodifiableMap(proposed));
+            if (processed != null) {
+                proposed = new HashMap<>(processed);
+            }
         }
         if (proposed.size() > MAX_LAYER_VOXELS) {
             throw new AedixException(ErrorCode.OUT_OF_BOUNDS,
@@ -571,6 +590,18 @@ public final class VoxelScene {
         Map<BlockCoord, String> merged = new HashMap<>();
         for (Map<BlockCoord, String> layer : layers.values()) {
             merged.putAll(layer);
+        }
+        return Collections.unmodifiableMap(merged);
+    }
+
+    public synchronized Map<BlockCoord, String> mergedBlocksExcludingLayer(String excludeLayerId) {
+        String cleanExclude = excludeLayerId == null ? null : excludeLayerId.trim();
+        Map<BlockCoord, String> merged = new HashMap<>();
+        for (Map.Entry<String, Map<BlockCoord, String>> entry : layers.entrySet()) {
+            if (cleanExclude != null && cleanExclude.equals(entry.getKey())) {
+                continue;
+            }
+            merged.putAll(entry.getValue());
         }
         return Collections.unmodifiableMap(merged);
     }

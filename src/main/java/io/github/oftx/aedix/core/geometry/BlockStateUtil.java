@@ -165,6 +165,11 @@ public final class BlockStateUtil {
                 || isDoor(id);
     }
 
+    public static boolean isDoubleChestCapable(String stateString) {
+        String p = pathOf(stateString);
+        return p.equals("chest") || p.equals("trapped_chest");
+    }
+
     /**
      * Returns true if a block is a full solid cube (for wall/fence/pane auto-connect and support checks).
      */
@@ -271,6 +276,11 @@ public final class BlockStateUtil {
             String h = out.get("hinge");
             if ("left".equals(h)) out.put("hinge", "right");
             else if ("right".equals(h)) out.put("hinge", "left");
+        }
+        if (isDoubleChestCapable(stateString) && out.containsKey("type")) {
+            String t = out.get("type");
+            if ("left".equals(t)) out.put("type", "right");
+            else if ("right".equals(t)) out.put("type", "left");
         }
         if (out.containsKey("shape")) {
             String s = out.get("shape");

@@ -93,16 +93,19 @@ public final class McpToolRegistry {
                 "Read actual 3D blocks in the live Minecraft world within a bounding box (min/max or center+radius). Supports exposed surface_only filtering and lossless cuboids compression for inspecting hollow frames, interiors, overhangs, and existing builds with minimal tokens.",
                 schemaObj(scanProps, List.of())
         ));
+        Map<String, Object> previewOpsProps = new LinkedHashMap<>();
+        previewOpsProps.put("op_id", prop("string", "Unique stable operation ID for idempotency"));
+        previewOpsProps.put("expected_revision", prop("integer", "Expected current scene revision guard"));
+        previewOpsProps.put("layer_id", prop("string", "Target named layer ID"));
+        previewOpsProps.put("replace_layer", prop("boolean", "If true, clears writable blocks in layer before applying ops (default false)"));
+        previewOpsProps.put("ops", propArray("Array of geometric operations in selection-local coordinates"));
+        previewOpsProps.put("auto_connect", prop("boolean", "If true, automatically compute stairs/fences/walls/panes/doors/double-chest connections before staging (default false)"));
+        previewOpsProps.put("include_world_neighbors", prop("boolean", "When auto_connect=true, also sample adjacent live-world blocks for local renovation connections (default false)"));
+        previewOpsProps.put("preserve_explicit_states", prop("boolean", "When auto_connect=true, preserve explicitly authored state properties like shape=straight or type=single (default true)"));
         tools.add(toolDef(
                 "preview_voxel_ops",
                 "Stage a batch of geometric operations (fill_box, hollow_box, set_block, clear_box) on a named layer without mutating committed scene state. Respects write-lock and revision guards.",
-                schemaObj(Map.of(
-                        "op_id", prop("string", "Unique stable operation ID for idempotency"),
-                        "expected_revision", prop("integer", "Expected current scene revision guard"),
-                        "layer_id", prop("string", "Target named layer ID"),
-                        "replace_layer", prop("boolean", "If true, clears writable blocks in layer before applying ops (default false)"),
-                        "ops", propArray("Array of geometric operations in selection-local coordinates")
-                ), List.of("op_id", "layer_id", "ops"))
+                schemaObj(previewOpsProps, List.of("op_id", "layer_id", "ops"))
         ));
         tools.add(toolDef(
                 "commit_preview",
@@ -205,7 +208,9 @@ public final class McpToolRegistry {
                 "Apply committed VoxelScene blocks into the live Minecraft world bottom-up using rate-limited placement. Automatically records a pre-build rollback snapshot.",
                 schemaObj(Map.of(
                         "expected_revision", prop("integer", "Optional expected scene revision guard"),
-                        "blocks_per_tick", prop("integer", "Rate limit in blocks per client tick (1..64, default 8)")
+                        "blocks_per_tick", prop("integer", "Rate limit in blocks per client tick (1..64, default 8)"),
+                        "auto_connect", prop("boolean", "If true, auto-complete omitted connection states (stairs/fences/walls/panes/doors/double chests) right before queuing placement (default false)"),
+                        "include_world_neighbors", prop("boolean", "When auto_connect=true, also sample adjacent live-world blocks for local renovation connections (default false)")
                 ), List.of())
         ));
         tools.add(toolDef(
@@ -308,7 +313,9 @@ public final class McpToolRegistry {
             case "import_world_region" -> handleImportWorldRegion(safeArgs);
             case "apply_to_world" -> service.applyToWorld(
                     optLong(safeArgs, "expected_revision"),
-                    optIntegerObj(safeArgs, "blocks_per_tick")
+                    optIntegerObj(safeArgs, "blocks_per_tick"),
+                    optBool(safeArgs, "auto_connect", false),
+                    optBool(safeArgs, "include_world_neighbors", false)
             );
             case "rollback_world_build" -> service.rollbackWorldBuild(
                     optString(safeArgs, "snapshot_id", null),
@@ -638,9 +645,37 @@ public final class McpToolRegistry {
         Long expectedRevision = optLong(args, "expected_revision");
         String layerId = reqString(args, "layer_id");
         boolean replaceLayer = optBool(args, "replace_layer", false);
+        boolean autoConnect = optBool(args, "auto_connect", false);
+        boolean includeWorldNeighbors = optBool(args, "include_world_neighbors", false);
+        boolean preserveExplicitStates = optBool(args, "preserve_explicit_states", true);
         List<VoxelOp> ops = parseOps(args);
         SelectionState sel = service.selection().snapshot();
-        Map<String, Object> raw = service.scene().previewOps(opId, expectedRevision, layerId, replaceLayer, ops, sel, service.effectiveOrigin());
+        BlockCoord origin = service.effectiveOrigin();
+
+        AedixService.AutoConnectWithWorldResult[] acHolder = new AedixService.AutoConnectWithWorldResult[1];
+        java.util.function.Function<Map<BlockCoord, String>, Map<BlockCoord, String>> postProcessor = null;
+        if (autoConnect) {
+            Map<BlockCoord, String> otherLayersContext = service.scene().mergedBlocksExcludingLayer(layerId);
+            postProcessor = candidateLayer -> {
+                if (candidateLayer.isEmpty()) {
+                    return candidateLayer;
+                }
+                AedixService.AutoConnectWithWorldResult ac = service.autoConnectBlocks(
+                        candidateLayer,
+                        otherLayersContext,
+                        sel.region().orElse(null),
+                        origin,
+                        includeWorldNeighbors,
+                        preserveExplicitStates
+                );
+                acHolder[0] = ac;
+                return ac.result().updatedLayerBlocks();
+            };
+        }
+
+        Map<String, Object> raw = service.scene().previewOps(
+                opId, expectedRevision, layerId, replaceLayer, ops, sel, origin, postProcessor
+        );
 
         // Automatically attach fast geometric & block-ID lint warnings on the staged preview
         var display = service.scene().collectDisplayVoxels(true);
@@ -652,19 +687,28 @@ public final class McpToolRegistry {
                 ? service.worldReader()::isKnownBlockId
                 : null;
         List<String> lintWarnings = io.github.oftx.aedix.core.lint.ArchitecturalLinter.quickPreviewWarnings(merged, knownBlockCheck, 12);
-        if (lintWarnings.isEmpty()) {
+        if (lintWarnings.isEmpty() && acHolder[0] == null) {
             return raw;
         }
         Map<String, Object> enriched = new LinkedHashMap<>(raw);
-        List<String> combined = new ArrayList<>();
-        Object existingWarnings = raw.get("warnings");
-        if (existingWarnings instanceof List<?> list) {
-            for (Object w : list) {
-                if (w != null) combined.add(w.toString());
-            }
+        if (acHolder[0] != null) {
+            enriched.put("auto_connected", true);
+            enriched.put("auto_connect_states_fixed", acHolder[0].result().totalUpdated());
+            enriched.put("chests_updated", acHolder[0].result().chestsUpdated());
+            enriched.put("include_world_neighbors", includeWorldNeighbors);
+            enriched.put("world_neighbors_sampled", acHolder[0].worldNeighborsSampled());
         }
-        combined.addAll(lintWarnings);
-        enriched.put("warnings", List.copyOf(combined));
+        if (!lintWarnings.isEmpty()) {
+            List<String> combined = new ArrayList<>();
+            Object existingWarnings = raw.get("warnings");
+            if (existingWarnings instanceof List<?> list) {
+                for (Object w : list) {
+                    if (w != null) combined.add(w.toString());
+                }
+            }
+            combined.addAll(lintWarnings);
+            enriched.put("warnings", List.copyOf(combined));
+        }
         return enriched;
     }
 

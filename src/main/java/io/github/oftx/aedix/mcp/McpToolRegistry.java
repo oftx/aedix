@@ -99,8 +99,9 @@ public final class McpToolRegistry {
         previewOpsProps.put("layer_id", prop("string", "Target named layer ID"));
         previewOpsProps.put("replace_layer", prop("boolean", "If true, clears writable blocks in layer before applying ops (default false)"));
         previewOpsProps.put("ops", propArray("Array of geometric operations in selection-local coordinates"));
-        previewOpsProps.put("auto_connect", prop("boolean", "If true, automatically compute stairs/fences/walls/panes/doors/double-chest connections before staging (default false)"));
+        previewOpsProps.put("auto_connect", prop("boolean", "If true, automatically compute omitted stairs/fences/walls/panes/doors/double-chest connections before staging (default true)"));
         previewOpsProps.put("include_world_neighbors", prop("boolean", "When auto_connect=true, also sample adjacent live-world blocks for local renovation connections (default false)"));
+        previewOpsProps.put("update_world_neighbors", prop("boolean", "When include_world_neighbors=true, also update affected adjacent live-world connectable blocks for bidirectional joins (default true)"));
         previewOpsProps.put("preserve_explicit_states", prop("boolean", "When auto_connect=true, preserve explicitly authored state properties like shape=straight or type=single (default true)"));
         tools.add(toolDef(
                 "preview_voxel_ops",
@@ -203,15 +204,16 @@ public final class McpToolRegistry {
                 "Scan an existing 3D region of the live Minecraft world and import its non-air blocks (with full block states) into a VoxelScene layer for renovation, interior design, rotation, or .litematic export.",
                 schemaObj(importWorldProps, List.of())
         ));
+        Map<String, Object> applyProps = new LinkedHashMap<>();
+        applyProps.put("expected_revision", prop("integer", "Optional expected scene revision guard"));
+        applyProps.put("blocks_per_tick", prop("integer", "Rate limit in blocks per client tick (1..64, default 8)"));
+        applyProps.put("auto_connect", prop("boolean", "If true, auto-complete omitted connection states (stairs/fences/walls/panes/doors/double chests) right before queuing placement (default false)"));
+        applyProps.put("include_world_neighbors", prop("boolean", "When auto_connect=true, also sample adjacent live-world blocks for local renovation connections (default false)"));
+        applyProps.put("update_world_neighbors", prop("boolean", "When auto_connect=true and include_world_neighbors=true, also update affected adjacent live-world connectable blocks for bidirectional joins (default true)"));
         tools.add(toolDef(
                 "apply_to_world",
                 "Apply committed VoxelScene blocks into the live Minecraft world bottom-up using rate-limited placement. Automatically records a pre-build rollback snapshot.",
-                schemaObj(Map.of(
-                        "expected_revision", prop("integer", "Optional expected scene revision guard"),
-                        "blocks_per_tick", prop("integer", "Rate limit in blocks per client tick (1..64, default 8)"),
-                        "auto_connect", prop("boolean", "If true, auto-complete omitted connection states (stairs/fences/walls/panes/doors/double chests) right before queuing placement (default false)"),
-                        "include_world_neighbors", prop("boolean", "When auto_connect=true, also sample adjacent live-world blocks for local renovation connections (default false)")
-                ), List.of())
+                schemaObj(applyProps, List.of())
         ));
         tools.add(toolDef(
                 "rollback_world_build",
@@ -311,12 +313,16 @@ public final class McpToolRegistry {
             );
             case "import_litematic" -> handleImportLitematic(safeArgs);
             case "import_world_region" -> handleImportWorldRegion(safeArgs);
-            case "apply_to_world" -> service.applyToWorld(
-                    optLong(safeArgs, "expected_revision"),
-                    optIntegerObj(safeArgs, "blocks_per_tick"),
-                    optBool(safeArgs, "auto_connect", false),
-                    optBool(safeArgs, "include_world_neighbors", false)
-            );
+            case "apply_to_world" -> {
+                boolean includeWorld = optBool(safeArgs, "include_world_neighbors", false);
+                yield service.applyToWorld(
+                        optLong(safeArgs, "expected_revision"),
+                        optIntegerObj(safeArgs, "blocks_per_tick"),
+                        optBool(safeArgs, "auto_connect", false),
+                        includeWorld,
+                        optBool(safeArgs, "update_world_neighbors", includeWorld)
+                );
+            }
             case "rollback_world_build" -> service.rollbackWorldBuild(
                     optString(safeArgs, "snapshot_id", null),
                     optIntegerObj(safeArgs, "blocks_per_tick")
@@ -645,8 +651,9 @@ public final class McpToolRegistry {
         Long expectedRevision = optLong(args, "expected_revision");
         String layerId = reqString(args, "layer_id");
         boolean replaceLayer = optBool(args, "replace_layer", false);
-        boolean autoConnect = optBool(args, "auto_connect", false);
+        boolean autoConnect = optBool(args, "auto_connect", true);
         boolean includeWorldNeighbors = optBool(args, "include_world_neighbors", false);
+        boolean updateWorldNeighbors = optBool(args, "update_world_neighbors", includeWorldNeighbors);
         boolean preserveExplicitStates = optBool(args, "preserve_explicit_states", true);
         List<VoxelOp> ops = parseOps(args);
         SelectionState sel = service.selection().snapshot();
@@ -663,9 +670,10 @@ public final class McpToolRegistry {
                 AedixService.AutoConnectWithWorldResult ac = service.autoConnectBlocks(
                         candidateLayer,
                         otherLayersContext,
-                        sel.region().orElse(null),
+                        sel,
                         origin,
                         includeWorldNeighbors,
+                        updateWorldNeighbors,
                         preserveExplicitStates
                 );
                 acHolder[0] = ac;
@@ -696,7 +704,9 @@ public final class McpToolRegistry {
             enriched.put("auto_connect_states_fixed", acHolder[0].result().totalUpdated());
             enriched.put("chests_updated", acHolder[0].result().chestsUpdated());
             enriched.put("include_world_neighbors", includeWorldNeighbors);
+            enriched.put("update_world_neighbors", includeWorldNeighbors && updateWorldNeighbors);
             enriched.put("world_neighbors_sampled", acHolder[0].worldNeighborsSampled());
+            enriched.put("world_neighbors_updated", acHolder[0].worldNeighborsUpdated());
         }
         if (!lintWarnings.isEmpty()) {
             List<String> combined = new ArrayList<>();

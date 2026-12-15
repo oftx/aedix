@@ -251,7 +251,7 @@ class AutoConnectorAndWorldContextTest {
     void previewVoxelOpsAndRunScriptSupportAutoConnectAndWorldNeighbors(@TempDir Path tempDir) {
         FakeWorld world = new FakeWorld();
         // Existing world stair at (10, 64, 19) facing west -> local (0, 0, -1)
-        world.blocks.put(new BlockCoord(10, 64, 19), "minecraft:spruce_stairs[facing=west,half=bottom]");
+        world.blocks.put(new BlockCoord(10, 64, 19), "minecraft:spruce_stairs[facing=west,half=bottom,shape=straight]");
 
         AedixService service = new AedixService(
                 AedixConfig.defaults(), world, world, MainThreadDispatcher.direct(), tempDir, () -> 4325
@@ -313,7 +313,7 @@ class AutoConnectorAndWorldContextTest {
     void applyToWorldAutoConnectConvenienceFallback(@TempDir Path tempDir) {
         FakeWorld world = new FakeWorld();
         // Existing world stair at (10, 64, 19) facing west
-        world.blocks.put(new BlockCoord(10, 64, 19), "minecraft:spruce_stairs[facing=west,half=bottom]");
+        world.blocks.put(new BlockCoord(10, 64, 19), "minecraft:spruce_stairs[facing=west,half=bottom,shape=straight]");
 
         AedixService service = new AedixService(
                 AedixConfig.defaults(), world, world, MainThreadDispatcher.direct(), tempDir, () -> 4325
@@ -325,6 +325,7 @@ class AutoConnectorAndWorldContextTest {
         JsonObject previewArgs = new JsonObject();
         previewArgs.addProperty("op_id", "p-raw");
         previewArgs.addProperty("layer_id", "roof");
+        previewArgs.addProperty("auto_connect", false);
         JsonArray ops = new JsonArray();
         ops.add(setBlockOp(0, 0, 0, "minecraft:spruce_stairs[facing=north,half=bottom]"));
         previewArgs.add("ops", ops);
@@ -343,9 +344,119 @@ class AutoConnectorAndWorldContextTest {
 
         assertEquals(true, applyRes.get("auto_connected"));
         assertEquals(1, applyRes.get("auto_connect_states_fixed"));
-        assertEquals(1, applyRes.get("world_neighbors_sampled"));
+        assertTrue(((Number) applyRes.get("world_neighbors_sampled")).intValue() >= 1);
         assertEquals("minecraft:spruce_stairs[facing=north,half=bottom,shape=outer_left]",
                 world.getBlockStateString(new BlockCoord(10, 64, 20)));
+    }
+
+    @Test
+    void bidirectionalWorldNeighborUpdatePreservesFarSideAndSupportsRollback(@TempDir Path tempDir) {
+        FakeWorld world = new FakeWorld();
+        // Existing live-world structure west of origin (10, 64, 20):
+        // Hop-2 far-side solid wall at x=8
+        world.blocks.put(new BlockCoord(8, 64, 20), "minecraft:stone_bricks");
+        world.blocks.put(new BlockCoord(8, 64, 21), "minecraft:stone_bricks");
+        // Hop-1 existing fence & wall at x=9 (currently connected west=true/low, disconnected east=false/none)
+        String origFence = "minecraft:oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]";
+        String origWall = "minecraft:stone_brick_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=low]";
+        world.blocks.put(new BlockCoord(9, 64, 20), origFence);
+        world.blocks.put(new BlockCoord(9, 64, 21), origWall);
+
+        AedixService service = new AedixService(
+                AedixConfig.defaults(), world, world, MainThreadDispatcher.direct(), tempDir, () -> 4325
+        );
+        service.setSceneOrigin(new BlockCoord(10, 64, 20));
+        McpToolRegistry registry = new McpToolRegistry(service);
+
+        // Call run_script WITHOUT passing auto_connect (defaults to true!) with include_world_neighbors=true
+        JsonObject scriptCall = new JsonObject();
+        scriptCall.addProperty("domain", "script");
+        scriptCall.addProperty("action", "run_script");
+        JsonObject scriptArgs = new JsonObject();
+        scriptArgs.addProperty("op_id", "s-bidir");
+        scriptArgs.addProperty("layer_id", "extend");
+        scriptArgs.addProperty("include_world_neighbors", true);
+        scriptArgs.addProperty("script",
+                "set(0, 0, 0, \"minecraft:oak_fence\");\n"
+                        + "set(0, 0, 1, \"minecraft:stone_brick_wall\");\n");
+        scriptCall.add("arguments", scriptArgs);
+
+        Map<String, Object> sRes = registry.callTool("domain_call", scriptCall);
+        assertEquals(true, sRes.get("auto_connected"));
+        assertEquals(true, sRes.get("include_world_neighbors"));
+        assertEquals(true, sRes.get("update_world_neighbors"));
+        assertEquals(2, sRes.get("world_neighbors_updated"));
+
+        JsonObject commitScript = new JsonObject();
+        commitScript.addProperty("op_id", "c-bidir");
+        commitScript.addProperty("preview_id", (String) sRes.get("preview_id"));
+        registry.callTool("commit_preview", commitScript);
+
+        // Verify bidirectional connections in committed scene
+        Map<BlockCoord, String> merged = service.scene().mergedBlocks();
+        String newFence = merged.get(new BlockCoord(0, 0, 0));
+        String updatedOldFence = merged.get(new BlockCoord(-1, 0, 0));
+        String newWall = merged.get(new BlockCoord(0, 0, 1));
+        String updatedOldWall = merged.get(new BlockCoord(-1, 0, 1));
+
+        assertTrue(newFence.contains("west=true"), "New fence should connect west to old fence: " + newFence);
+        assertNotNull(updatedOldFence, "Old world fence at (-1,0,0) should be included in bidirectional update");
+        assertTrue(updatedOldFence.contains("east=true"), "Old fence should now connect east to new fence: " + updatedOldFence);
+        assertTrue(updatedOldFence.contains("west=true"), "Old fence must preserve far-side west=true from Hop-2 world block: " + updatedOldFence);
+        assertTrue(updatedOldFence.contains("waterlogged=false"), "Old fence must preserve waterlogged property: " + updatedOldFence);
+
+        assertTrue(newWall.contains("west=low"), "New wall should connect west to old wall: " + newWall);
+        assertNotNull(updatedOldWall, "Old world wall at (-1,0,1) should be included in bidirectional update");
+        assertTrue(updatedOldWall.contains("east=low"), "Old wall should now connect east to new wall: " + updatedOldWall);
+        assertTrue(updatedOldWall.contains("west=low"), "Old wall must preserve far-side west=low from Hop-2 world block: " + updatedOldWall);
+        assertTrue(updatedOldWall.contains("up=false"), "Straight E-W wall should drop center post (up=false): " + updatedOldWall);
+
+        // Apply to world and verify both new & old world blocks are updated, then rollback restores old blocks
+        Map<String, Object> applyRes = registry.callTool("apply_to_world", new JsonObject());
+        assertEquals(4, applyRes.get("queued_blocks"));
+        assertTrue(world.getBlockStateString(new BlockCoord(9, 64, 20)).contains("east=true"));
+        assertTrue(world.getBlockStateString(new BlockCoord(9, 64, 21)).contains("east=low"));
+
+        String snapId = (String) applyRes.get("snapshot_id");
+        JsonObject rbArgs = new JsonObject();
+        rbArgs.addProperty("snapshot_id", snapId);
+        registry.callTool("rollback_world_build", rbArgs);
+        assertEquals(origFence, world.getBlockStateString(new BlockCoord(9, 64, 20)));
+        assertEquals(origWall, world.getBlockStateString(new BlockCoord(9, 64, 21)));
+        assertEquals("minecraft:air", world.getBlockStateString(new BlockCoord(10, 64, 20)));
+    }
+
+    @Test
+    void previewVoxelOpsDefaultsAutoConnectTrueWhilePreservingExplicitStates(@TempDir Path tempDir) {
+        FakeWorld world = new FakeWorld();
+        AedixService service = new AedixService(
+                AedixConfig.defaults(), world, world, MainThreadDispatcher.direct(), tempDir, () -> 4325
+        );
+        McpToolRegistry registry = new McpToolRegistry(service);
+
+        // Omit auto_connect -> defaults to true with preserve_explicit_states=true
+        JsonObject previewArgs = new JsonObject();
+        previewArgs.addProperty("op_id", "p-default-ac");
+        previewArgs.addProperty("layer_id", "stairs");
+        JsonArray ops = new JsonArray();
+        ops.add(setBlockOp(0, 0, 0, "minecraft:oak_stairs[facing=north,half=bottom]"));
+        ops.add(setBlockOp(0, 0, -1, "minecraft:oak_stairs[facing=west,half=bottom]"));
+        ops.add(setBlockOp(3, 0, 0, "minecraft:oak_stairs[facing=north,half=bottom,shape=straight]"));
+        ops.add(setBlockOp(3, 0, -1, "minecraft:oak_stairs[facing=west,half=bottom]"));
+        previewArgs.add("ops", ops);
+
+        Map<String, Object> pRes = registry.callTool("preview_voxel_ops", previewArgs);
+        assertEquals(true, pRes.get("auto_connected"));
+
+        JsonObject commitArgs = new JsonObject();
+        commitArgs.addProperty("op_id", "c-default-ac");
+        commitArgs.addProperty("preview_id", (String) pRes.get("preview_id"));
+        registry.callTool("commit_preview", commitArgs);
+
+        assertEquals("minecraft:oak_stairs[facing=north,half=bottom,shape=outer_left]",
+                service.scene().mergedBlocks().get(new BlockCoord(0, 0, 0)));
+        assertEquals("minecraft:oak_stairs[facing=north,half=bottom,shape=straight]",
+                service.scene().mergedBlocks().get(new BlockCoord(3, 0, 0)));
     }
 
     private static JsonObject setBlockOp(int x, int y, int z, String block) {

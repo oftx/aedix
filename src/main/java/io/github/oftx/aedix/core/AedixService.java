@@ -580,7 +580,8 @@ public final class AedixService {
 
     public record AutoConnectWithWorldResult(
             AutoConnector.AutoConnectResult result,
-            int worldNeighborsSampled
+            int worldNeighborsSampled,
+            int worldNeighborsUpdated
     ) {
     }
 
@@ -597,25 +598,29 @@ public final class AedixService {
             if (!worldReader.isWorldLoaded()) {
                 return Map.of();
             }
-            int minY = worldReader.minBuildY();
-            int maxY = worldReader.maxBuildY();
-            Map<BlockCoord, String> sampled = new HashMap<>();
-            for (BlockCoord local : localCoords) {
-                BlockCoord worldPos = new BlockCoord(
-                        safeOrigin.x() + local.x(),
-                        safeOrigin.y() + local.y(),
-                        safeOrigin.z() + local.z()
-                );
-                if (worldPos.y() < minY || worldPos.y() > maxY || !worldReader.isChunkLoaded(worldPos)) {
-                    continue;
-                }
-                String state = worldReader.getBlockStateString(worldPos);
-                if (state != null && !state.isBlank() && !BlockStateUtil.isAir(state)) {
-                    sampled.put(local, state);
-                }
-            }
-            return sampled;
+            return readWorldBlocksOnMainThread(localCoords, safeOrigin);
         }, config.mainThreadTimeoutMs());
+    }
+
+    private Map<BlockCoord, String> readWorldBlocksOnMainThread(Set<BlockCoord> localCoords, BlockCoord origin) {
+        int minY = worldReader.minBuildY();
+        int maxY = worldReader.maxBuildY();
+        Map<BlockCoord, String> sampled = new HashMap<>();
+        for (BlockCoord local : localCoords) {
+            BlockCoord worldPos = new BlockCoord(
+                    origin.x() + local.x(),
+                    origin.y() + local.y(),
+                    origin.z() + local.z()
+            );
+            if (worldPos.y() < minY || worldPos.y() > maxY || !worldReader.isChunkLoaded(worldPos)) {
+                continue;
+            }
+            String state = worldReader.getBlockStateString(worldPos);
+            if (state != null && !state.isBlank() && !BlockStateUtil.isAir(state)) {
+                sampled.put(local, state);
+            }
+        }
+        return sampled;
     }
 
     /**
@@ -630,30 +635,199 @@ public final class AedixService {
             boolean includeWorldNeighbors,
             boolean preserveExplicitStates
     ) {
-        Map<BlockCoord, String> combinedContext = new HashMap<>();
-        int worldSampled = 0;
-        if (includeWorldNeighbors) {
-            Set<BlockCoord> needed = AutoConnector.collectWorldNeighborCoords(targetBlocks, sceneContext);
-            if (!needed.isEmpty()) {
-                Map<BlockCoord, String> worldNeighbors = sampleWorldNeighbors(needed, origin);
-                combinedContext.putAll(worldNeighbors);
-                worldSampled = worldNeighbors.size();
+        return autoConnectBlocks(
+                targetBlocks,
+                sceneContext,
+                selectionManager.snapshot(),
+                origin,
+                includeWorldNeighbors,
+                includeWorldNeighbors,
+                preserveExplicitStates
+        );
+    }
+
+    /**
+     * Runs {@link AutoConnector} over {@code targetBlocks} with optional 2-hop bidirectional
+     * live-world neighbor sampling and updating.
+     */
+    public AutoConnectWithWorldResult autoConnectBlocks(
+            Map<BlockCoord, String> targetBlocks,
+            Map<BlockCoord, String> sceneContext,
+            SelectionState selectionState,
+            BlockCoord origin,
+            boolean includeWorldNeighbors,
+            boolean updateWorldNeighbors,
+            boolean preserveExplicitStates
+    ) {
+        BlockCoord safeOrigin = origin == null ? new BlockCoord(0, 0, 0) : origin;
+        boolean doBidirectional = includeWorldNeighbors && updateWorldNeighbors;
+        Map<BlockCoord, String> worldNeighbors = Map.of();
+        Map<BlockCoord, String> connectableHop1 = Map.of();
+
+        if (includeWorldNeighbors && worldReader != null && targetBlocks != null && !targetBlocks.isEmpty()) {
+            Set<BlockCoord> hop1Coords = doBidirectional
+                    ? AutoConnector.collectBoundaryWorldNeighborCoords(targetBlocks, sceneContext)
+                    : AutoConnector.collectWorldNeighborCoords(targetBlocks, sceneContext);
+            if (!hop1Coords.isEmpty()) {
+                RegionBox selRegion = selectionState == null ? null : selectionState.region().orElse(null);
+                RegionBox writeLock = selectionState == null ? null : selectionState.writeLock().orElse(null);
+                var sampled = dispatcher.callOnMainThread(() -> sampleTwoHopOnMainThread(
+                        hop1Coords, targetBlocks, sceneContext, selRegion, writeLock, safeOrigin, doBidirectional
+                ), config.mainThreadTimeoutMs());
+                worldNeighbors = sampled.allWorldNeighbors();
+                connectableHop1 = sampled.connectableHop1();
             }
         }
+
+        return runAutoConnectWithSampledWorld(
+                targetBlocks,
+                sceneContext,
+                selectionState == null ? null : selectionState.region().orElse(null),
+                worldNeighbors,
+                connectableHop1,
+                preserveExplicitStates
+        );
+    }
+
+    private record TwoHopWorldSample(
+            Map<BlockCoord, String> allWorldNeighbors,
+            Map<BlockCoord, String> connectableHop1
+    ) {
+    }
+
+    private TwoHopWorldSample sampleTwoHopOnMainThread(
+            Set<BlockCoord> hop1Coords,
+            Map<BlockCoord, String> targetBlocks,
+            Map<BlockCoord, String> sceneContext,
+            RegionBox selRegion,
+            RegionBox writeLock,
+            BlockCoord origin,
+            boolean doBidirectional
+    ) {
+        if (!worldReader.isWorldLoaded()) {
+            return new TwoHopWorldSample(Map.of(), Map.of());
+        }
+        Map<BlockCoord, String> allWorld = new HashMap<>(readWorldBlocksOnMainThread(hop1Coords, origin));
+        if (!doBidirectional || allWorld.isEmpty()) {
+            return new TwoHopWorldSample(allWorld, Map.of());
+        }
+
+        Map<BlockCoord, String> connectableHop1 = new LinkedHashMap<>();
+        for (Map.Entry<BlockCoord, String> e : allWorld.entrySet()) {
+            if (!AutoConnector.isBidirectionalWorldConnectable(e.getValue())) {
+                continue;
+            }
+            BlockCoord local = e.getKey();
+            BlockCoord worldPos = new BlockCoord(
+                    origin.x() + local.x(),
+                    origin.y() + local.y(),
+                    origin.z() + local.z()
+            );
+            if (selRegion != null && !selRegion.contains(worldPos)) {
+                continue;
+            }
+            if (writeLock != null && !writeLock.contains(worldPos)) {
+                continue;
+            }
+            connectableHop1.put(local, e.getValue());
+        }
+        if (connectableHop1.isEmpty()) {
+            return new TwoHopWorldSample(allWorld, Map.of());
+        }
+
+        // Hop 2: sample 6-neighbors around each connectable Hop-1 world block so far-side connections are preserved
+        Set<BlockCoord> hop2Coords = new java.util.LinkedHashSet<>();
+        int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (BlockCoord pos : connectableHop1.keySet()) {
+            for (int[] d : dirs) {
+                BlockCoord nb = new BlockCoord(pos.x() + d[0], pos.y() + d[1], pos.z() + d[2]);
+                if (!allWorld.containsKey(nb)
+                        && !targetBlocks.containsKey(nb)
+                        && (sceneContext == null || !sceneContext.containsKey(nb))) {
+                    hop2Coords.add(nb);
+                }
+            }
+        }
+        if (!hop2Coords.isEmpty()) {
+            allWorld.putAll(readWorldBlocksOnMainThread(hop2Coords, origin));
+        }
+        return new TwoHopWorldSample(allWorld, connectableHop1);
+    }
+
+    private AutoConnectWithWorldResult runAutoConnectWithSampledWorld(
+            Map<BlockCoord, String> targetBlocks,
+            Map<BlockCoord, String> sceneContext,
+            RegionBox selectionRegion,
+            Map<BlockCoord, String> worldNeighbors,
+            Map<BlockCoord, String> connectableHop1,
+            boolean preserveExplicitStates
+    ) {
+        Map<BlockCoord, String> combinedContext = new HashMap<>(worldNeighbors);
         if (sceneContext != null) {
             combinedContext.putAll(sceneContext);
         }
-        AutoConnector.AutoConnectResult fixed = AutoConnector.connect(
+        AutoConnector.AutoConnectResult fixedTarget = AutoConnector.connect(
                 targetBlocks,
                 combinedContext,
                 selectionRegion,
                 preserveExplicitStates
         );
-        return new AutoConnectWithWorldResult(fixed, worldSampled);
+
+        if (connectableHop1 == null || connectableHop1.isEmpty()) {
+            return new AutoConnectWithWorldResult(fixedTarget, worldNeighbors.size(), 0);
+        }
+
+        // Pass B: recalculate affected Hop-1 world neighbors against updated target blocks + Hop-2 world context
+        Map<BlockCoord, String> postTargetContext = new HashMap<>(combinedContext);
+        postTargetContext.putAll(fixedTarget.updatedLayerBlocks());
+        AutoConnector.AutoConnectResult fixedWorld = AutoConnector.connect(
+                connectableHop1,
+                postTargetContext,
+                selectionRegion,
+                false
+        );
+
+        Map<BlockCoord, String> merged = new LinkedHashMap<>(fixedTarget.updatedLayerBlocks());
+        int worldUpdated = 0;
+        int extraStairs = 0;
+        int extraFences = 0;
+        int extraWalls = 0;
+        int extraPanes = 0;
+        int extraChests = 0;
+        for (Map.Entry<BlockCoord, String> e : connectableHop1.entrySet()) {
+            BlockCoord pos = e.getKey();
+            String oldCanonical = BlockStateUtil.parse(e.getValue()).serialize();
+            String newState = fixedWorld.updatedLayerBlocks().get(pos);
+            if (newState == null || Objects.equals(oldCanonical, newState)) {
+                continue;
+            }
+            merged.put(pos, newState);
+            worldUpdated++;
+            if (BlockStateUtil.isStairs(newState)) extraStairs++;
+            else if (BlockStateUtil.isFence(newState)) extraFences++;
+            else if (BlockStateUtil.isWall(newState)) extraWalls++;
+            else if (BlockStateUtil.isPaneOrBars(newState)) extraPanes++;
+            else if (BlockStateUtil.isDoubleChestCapable(newState)) extraChests++;
+        }
+
+        if (worldUpdated == 0) {
+            return new AutoConnectWithWorldResult(fixedTarget, worldNeighbors.size(), 0);
+        }
+
+        AutoConnector.AutoConnectResult combinedResult = new AutoConnector.AutoConnectResult(
+                merged,
+                fixedTarget.stairsUpdated() + extraStairs,
+                fixedTarget.fencesUpdated() + extraFences,
+                fixedTarget.wallsUpdated() + extraWalls,
+                fixedTarget.panesUpdated() + extraPanes,
+                fixedTarget.doorsCompleted(),
+                fixedTarget.chestsUpdated() + extraChests
+        );
+        return new AutoConnectWithWorldResult(combinedResult, worldNeighbors.size(), worldUpdated);
     }
 
     public Map<String, Object> applyToWorld(Long expectedRevision, Integer blocksPerTick) {
-        return applyToWorld(expectedRevision, blocksPerTick, false, false);
+        return applyToWorld(expectedRevision, blocksPerTick, false, false, false);
     }
 
     public Map<String, Object> applyToWorld(
@@ -661,6 +835,16 @@ public final class AedixService {
             Integer blocksPerTick,
             boolean autoConnect,
             boolean includeWorldNeighbors
+    ) {
+        return applyToWorld(expectedRevision, blocksPerTick, autoConnect, includeWorldNeighbors, includeWorldNeighbors);
+    }
+
+    public Map<String, Object> applyToWorld(
+            Long expectedRevision,
+            Integer blocksPerTick,
+            boolean autoConnect,
+            boolean includeWorldNeighbors,
+            boolean updateWorldNeighbors
     ) {
         if (worldReader == null || worldBuilder == null) {
             throw new AedixException(ErrorCode.NO_WORLD, "WorldBuilder is not bound in this environment");
@@ -674,6 +858,7 @@ public final class AedixService {
         BlockCoord origin = effectiveOrigin();
         Map<BlockCoord, String> blocks = voxelScene.mergedBlocks();
         int rate = blocksPerTick == null ? 0 : Math.max(1, Math.min(64, blocksPerTick));
+        boolean doBidirectional = includeWorldNeighbors && updateWorldNeighbors;
 
         return dispatcher.callOnMainThread(() -> {
             if (!worldReader.isWorldLoaded() || !worldBuilder.isAvailable()) {
@@ -682,37 +867,37 @@ public final class AedixService {
             Map<BlockCoord, String> effectiveBlocks = blocks;
             int statesFixed = 0;
             int worldNeighborsSampled = 0;
+            int worldNeighborsUpdated = 0;
             if (autoConnect && !blocks.isEmpty()) {
-                Map<BlockCoord, String> combinedContext = new HashMap<>();
+                TwoHopWorldSample sample = new TwoHopWorldSample(Map.of(), Map.of());
                 if (includeWorldNeighbors) {
-                    Set<BlockCoord> needed = AutoConnector.collectWorldNeighborCoords(blocks, blocks);
-                    int minY = worldReader.minBuildY();
-                    int maxY = worldReader.maxBuildY();
-                    for (BlockCoord local : needed) {
-                        BlockCoord worldPos = new BlockCoord(
-                                origin.x() + local.x(),
-                                origin.y() + local.y(),
-                                origin.z() + local.z()
+                    Set<BlockCoord> hop1 = doBidirectional
+                            ? AutoConnector.collectBoundaryWorldNeighborCoords(blocks, blocks)
+                            : AutoConnector.collectWorldNeighborCoords(blocks, blocks);
+                    if (!hop1.isEmpty()) {
+                        sample = sampleTwoHopOnMainThread(
+                                hop1,
+                                blocks,
+                                blocks,
+                                sel.region().orElse(null),
+                                sel.writeLock().orElse(null),
+                                origin,
+                                doBidirectional
                         );
-                        if (worldPos.y() < minY || worldPos.y() > maxY || !worldReader.isChunkLoaded(worldPos)) {
-                            continue;
-                        }
-                        String state = worldReader.getBlockStateString(worldPos);
-                        if (state != null && !state.isBlank() && !BlockStateUtil.isAir(state)) {
-                            combinedContext.put(local, state);
-                            worldNeighborsSampled++;
-                        }
                     }
                 }
-                combinedContext.putAll(blocks);
-                AutoConnector.AutoConnectResult fixed = AutoConnector.connect(
+                AutoConnectWithWorldResult ac = runAutoConnectWithSampledWorld(
                         blocks,
-                        combinedContext,
+                        blocks,
                         sel.region().orElse(null),
+                        sample.allWorldNeighbors(),
+                        sample.connectableHop1(),
                         true
                 );
-                effectiveBlocks = fixed.updatedLayerBlocks();
-                statesFixed = fixed.totalUpdated();
+                effectiveBlocks = ac.result().updatedLayerBlocks();
+                statesFixed = ac.result().totalUpdated();
+                worldNeighborsSampled = ac.worldNeighborsSampled();
+                worldNeighborsUpdated = ac.worldNeighborsUpdated();
             }
 
             BuildPlanner.BuildPlan plan = BuildPlanner.plan(sel, origin, effectiveBlocks, worldReader);
@@ -737,7 +922,9 @@ public final class AedixService {
                 out.put("auto_connected", true);
                 out.put("auto_connect_states_fixed", statesFixed);
                 out.put("include_world_neighbors", includeWorldNeighbors);
+                out.put("update_world_neighbors", doBidirectional);
                 out.put("world_neighbors_sampled", worldNeighborsSampled);
+                out.put("world_neighbors_updated", worldNeighborsUpdated);
             }
             out.put("blocks_per_tick", worldBuilder.commandsPerTick());
             out.put("tick_interval", worldBuilder.tickInterval());

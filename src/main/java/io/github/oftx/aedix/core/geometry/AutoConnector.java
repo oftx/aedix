@@ -58,14 +58,34 @@ public final class AutoConnector {
             Map<BlockCoord, String> targetLayerBlocks,
             Map<BlockCoord, String> fullSceneContext
     ) {
+        return collectNeighborShell(targetLayerBlocks, fullSceneContext, true);
+    }
+
+    /**
+     * Collects the 6-neighbor local coordinates surrounding ALL blocks in {@code targetLayerBlocks}
+     * (including solid blocks and explicit air) that are not already present in {@code targetLayerBlocks}
+     * or {@code fullSceneContext}. Used for bidirectional live-world neighbor updates so existing
+     * world fences/walls/panes/stairs adjacent to newly placed solid blocks or cleared air also update.
+     */
+    public static Set<BlockCoord> collectBoundaryWorldNeighborCoords(
+            Map<BlockCoord, String> targetLayerBlocks,
+            Map<BlockCoord, String> fullSceneContext
+    ) {
+        return collectNeighborShell(targetLayerBlocks, fullSceneContext, false);
+    }
+
+    private static Set<BlockCoord> collectNeighborShell(
+            Map<BlockCoord, String> targetLayerBlocks,
+            Map<BlockCoord, String> fullSceneContext,
+            boolean connectableOnly
+    ) {
         if (targetLayerBlocks == null || targetLayerBlocks.isEmpty()) {
             return Set.of();
         }
         Set<BlockCoord> needed = new LinkedHashSet<>();
         int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         for (Map.Entry<BlockCoord, String> entry : targetLayerBlocks.entrySet()) {
-            String raw = entry.getValue();
-            if (!isConnectableBlock(raw)) {
+            if (connectableOnly && !isConnectableBlock(entry.getValue())) {
                 continue;
             }
             BlockCoord pos = entry.getKey();
@@ -89,6 +109,21 @@ public final class AutoConnector {
                 || BlockStateUtil.isPaneOrBars(raw)
                 || BlockStateUtil.isWall(raw)
                 || BlockStateUtil.isDoor(raw)
+                || BlockStateUtil.isDoubleChestCapable(raw);
+    }
+
+    /**
+     * Returns true if an existing live-world block of this type can change its connection
+     * properties when an adjacent block is added, changed, or cleared.
+     */
+    public static boolean isBidirectionalWorldConnectable(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        return BlockStateUtil.isStairs(raw)
+                || BlockStateUtil.isFence(raw)
+                || BlockStateUtil.isPaneOrBars(raw)
+                || BlockStateUtil.isWall(raw)
                 || BlockStateUtil.isDoubleChestCapable(raw);
     }
 

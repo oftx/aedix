@@ -90,6 +90,7 @@ class UnconstrainedFreeformModeTest {
                 {
                   "op_id": "free-1",
                   "layer_id": "plaza",
+                  "auto_connect": false,
                   "ops": [
                     {"type": "fill_box", "from": [-5, 0, -4], "to": [5, 0, 4], "block": "minecraft:stone_bricks"},
                     {"type": "set_block", "pos": [0, 1, 4], "block": "minecraft:oak_door[facing=south,half=lower]"}

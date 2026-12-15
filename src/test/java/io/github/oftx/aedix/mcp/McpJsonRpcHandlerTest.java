@@ -150,6 +150,7 @@ class McpJsonRpcHandlerTest {
                       "arguments":{
                         "op_id":"p4-script-1",
                         "layer_id":"cabin",
+                        "auto_connect":false,
                         "script":"let gy = groundY(2,2); hollow(1, gy, 1, 5, gy+4, 5, 'minecraft:oak_planks'); fill(1, gy, 1, 5, gy, 5, 'minecraft:stone_bricks'); set(3, gy+1, 5, 'minecraft:oak_door[facing=south,half=lower]'); clear(3, gy+2, 5);"
                       }
                     }

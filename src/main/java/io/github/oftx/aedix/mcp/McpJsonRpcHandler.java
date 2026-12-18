@@ -20,7 +20,7 @@ public final class McpJsonRpcHandler {
 
     public static final String PROTOCOL_VERSION = "2025-03-26";
     public static final String SERVER_NAME = "aedix";
-    public static final String SERVER_VERSION = "0.1.0";
+    public static final String SERVER_VERSION = "0.1.1";
 
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 

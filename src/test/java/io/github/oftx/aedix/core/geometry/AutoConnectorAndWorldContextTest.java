@@ -205,12 +205,12 @@ class AutoConnectorAndWorldContextTest {
         ops.add(setBlockOp(0, 0, 0, "minecraft:oak_fence"));
         ops.add(setBlockOp(-1, 0, 0, "minecraft:air"));
         previewArgs.add("ops", ops);
-        Map<String, Object> pRes = registry.callTool("preview_voxel_ops", previewArgs);
+        Map<String, Object> pRes = callDomain(registry, "scene", "preview_voxel_ops", previewArgs);
 
         JsonObject commitArgs = new JsonObject();
         commitArgs.addProperty("op_id", "c1");
         commitArgs.addProperty("preview_id", (String) pRes.get("preview_id"));
-        registry.callTool("commit_preview", commitArgs);
+        callDomain(registry, "scene", "commit_preview", commitArgs);
 
         // 1) geometry.auto_connect with include_world_neighbors=false -> no east connection
         JsonObject acNoWorld = new JsonObject();
@@ -240,7 +240,7 @@ class AutoConnectorAndWorldContextTest {
         JsonObject commitAc = new JsonObject();
         commitAc.addProperty("op_id", "c2");
         commitAc.addProperty("preview_id", (String) acRes2.get("preview_id"));
-        registry.callTool("commit_preview", commitAc);
+        callDomain(registry, "scene", "commit_preview", commitAc);
 
         String fence = service.scene().mergedBlocks().get(new BlockCoord(0, 0, 0));
         assertTrue(fence.contains("east=true"), "Fence should connect to live world stone_bricks: " + fence);
@@ -268,7 +268,7 @@ class AutoConnectorAndWorldContextTest {
         JsonArray ops = new JsonArray();
         ops.add(setBlockOp(0, 0, 0, "minecraft:spruce_stairs[facing=north,half=bottom]"));
         previewArgs.add("ops", ops);
-        Map<String, Object> pRes = registry.callTool("preview_voxel_ops", previewArgs);
+        Map<String, Object> pRes = callDomain(registry, "scene", "preview_voxel_ops", previewArgs);
         assertEquals(true, pRes.get("auto_connected"));
         assertEquals(1, pRes.get("auto_connect_states_fixed"));
         assertEquals(1, pRes.get("world_neighbors_sampled"));
@@ -276,7 +276,7 @@ class AutoConnectorAndWorldContextTest {
         JsonObject commitArgs = new JsonObject();
         commitArgs.addProperty("op_id", "c-ac");
         commitArgs.addProperty("preview_id", (String) pRes.get("preview_id"));
-        registry.callTool("commit_preview", commitArgs);
+        callDomain(registry, "scene", "commit_preview", commitArgs);
 
         assertEquals("minecraft:spruce_stairs[facing=north,half=bottom,shape=outer_left]",
                 service.scene().mergedBlocks().get(new BlockCoord(0, 0, 0)));
@@ -301,7 +301,7 @@ class AutoConnectorAndWorldContextTest {
         JsonObject commitScript = new JsonObject();
         commitScript.addProperty("op_id", "c-s-ac");
         commitScript.addProperty("preview_id", (String) sRes.get("preview_id"));
-        registry.callTool("commit_preview", commitScript);
+        callDomain(registry, "scene", "commit_preview", commitScript);
 
         assertEquals("minecraft:chest[facing=south,type=right]",
                 service.scene().mergedBlocks().get(new BlockCoord(2, 0, 0)));
@@ -329,12 +329,12 @@ class AutoConnectorAndWorldContextTest {
         JsonArray ops = new JsonArray();
         ops.add(setBlockOp(0, 0, 0, "minecraft:spruce_stairs[facing=north,half=bottom]"));
         previewArgs.add("ops", ops);
-        Map<String, Object> pRes = registry.callTool("preview_voxel_ops", previewArgs);
+        Map<String, Object> pRes = callDomain(registry, "scene", "preview_voxel_ops", previewArgs);
 
         JsonObject commitArgs = new JsonObject();
         commitArgs.addProperty("op_id", "c-raw");
         commitArgs.addProperty("preview_id", (String) pRes.get("preview_id"));
-        registry.callTool("commit_preview", commitArgs);
+        callDomain(registry, "scene", "commit_preview", commitArgs);
 
         // Apply to world WITH auto_connect=true and include_world_neighbors=true
         JsonObject applyArgs = new JsonObject();
@@ -390,7 +390,7 @@ class AutoConnectorAndWorldContextTest {
         JsonObject commitScript = new JsonObject();
         commitScript.addProperty("op_id", "c-bidir");
         commitScript.addProperty("preview_id", (String) sRes.get("preview_id"));
-        registry.callTool("commit_preview", commitScript);
+        callDomain(registry, "scene", "commit_preview", commitScript);
 
         // Verify bidirectional connections in committed scene
         Map<BlockCoord, String> merged = service.scene().mergedBlocks();
@@ -445,18 +445,26 @@ class AutoConnectorAndWorldContextTest {
         ops.add(setBlockOp(3, 0, -1, "minecraft:oak_stairs[facing=west,half=bottom]"));
         previewArgs.add("ops", ops);
 
-        Map<String, Object> pRes = registry.callTool("preview_voxel_ops", previewArgs);
+        Map<String, Object> pRes = callDomain(registry, "scene", "preview_voxel_ops", previewArgs);
         assertEquals(true, pRes.get("auto_connected"));
 
         JsonObject commitArgs = new JsonObject();
         commitArgs.addProperty("op_id", "c-default-ac");
         commitArgs.addProperty("preview_id", (String) pRes.get("preview_id"));
-        registry.callTool("commit_preview", commitArgs);
+        callDomain(registry, "scene", "commit_preview", commitArgs);
 
         assertEquals("minecraft:oak_stairs[facing=north,half=bottom,shape=outer_left]",
                 service.scene().mergedBlocks().get(new BlockCoord(0, 0, 0)));
         assertEquals("minecraft:oak_stairs[facing=north,half=bottom,shape=straight]",
                 service.scene().mergedBlocks().get(new BlockCoord(3, 0, 0)));
+    }
+
+    private static Map<String, Object> callDomain(McpToolRegistry registry, String domain, String action, JsonObject args) {
+        JsonObject call = new JsonObject();
+        call.addProperty("domain", domain);
+        call.addProperty("action", action);
+        call.add("arguments", args);
+        return registry.callTool("domain_call", call);
     }
 
     private static JsonObject setBlockOp(int x, int y, int z, String block) {

@@ -136,14 +136,18 @@ class LitematicAndWorldImportTest {
                 {
                   "jsonrpc":"2.0","id":1,"method":"tools/call",
                   "params":{
-                    "name":"import_world_region",
+                    "name":"domain_call",
                     "arguments":{
-                      "min":[100,64,200],"max":[102,66,202],
-                      "layer_id":"house_base",
-                      "exclude_blocks":["minecraft:dirt"],
-                      "rebase_origin":true,
-                      "auto_commit":true,
-                      "op_id":"imp-world-1"
+                      "domain":"io",
+                      "action":"import_world_region",
+                      "arguments":{
+                        "min":[100,64,200],"max":[102,66,202],
+                        "layer_id":"house_base",
+                        "exclude_blocks":["minecraft:dirt"],
+                        "rebase_origin":true,
+                        "auto_commit":true,
+                        "op_id":"imp-world-1"
+                      }
                     }
                   }
                 }

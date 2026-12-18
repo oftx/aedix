@@ -86,7 +86,7 @@ class UnconstrainedFreeformModeTest {
         assertEquals(110, status.getAsJsonObject("player").getAsJsonArray("target_block").get(0).getAsInt());
 
         // 2. Preview + commit negative & wide coordinates with zero selection (auto-anchors to target_block 110,64,190)
-        JsonObject prev = callTool(handler, "preview_voxel_ops", """
+        JsonObject prev = callDomain(handler, "scene", "preview_voxel_ops", """
                 {
                   "op_id": "free-1",
                   "layer_id": "plaza",
@@ -98,7 +98,7 @@ class UnconstrainedFreeformModeTest {
                 }
                 """);
         String prevId = prev.get("preview_id").getAsString();
-        JsonObject committed = callTool(handler, "commit_preview", """
+        JsonObject committed = callDomain(handler, "scene", "commit_preview", """
                 {"op_id": "free-2", "preview_id": "%s"}
                 """.formatted(prevId));
         assertTrue(committed.get("committed").getAsBoolean());
@@ -117,7 +117,7 @@ class UnconstrainedFreeformModeTest {
                 }
                 """);
         assertEquals("gy=2", scriptRes.getAsJsonArray("logs").get(0).getAsString());
-        callTool(handler, "commit_preview", """
+        callDomain(handler, "scene", "commit_preview", """
                 {"op_id": "free-script-commit", "preview_id": "%s"}
                 """.formatted(scriptRes.get("preview_id").getAsString()));
 
@@ -126,7 +126,7 @@ class UnconstrainedFreeformModeTest {
                 {"domain": "geometry", "action": "auto_connect", "arguments": {"op_id": "free-auto", "layer_id": "plaza"}}
                 """);
         assertEquals(1, autoRes.get("doors_completed").getAsInt());
-        callTool(handler, "commit_preview", """
+        callDomain(handler, "scene", "commit_preview", """
                 {"op_id": "free-auto-commit", "preview_id": "%s"}
                 """.formatted(autoRes.get("preview_id").getAsString()));
 
@@ -143,7 +143,7 @@ class UnconstrainedFreeformModeTest {
         assertTrue(capRes.get("terrain_voxels").getAsInt() > 0);
 
         // 5. Move scene origin and verify HologramSnapshot world coords shift immediately
-        JsonObject moved = callTool(handler, "set_scene_origin", """
+        JsonObject moved = callDomain(handler, "world", "set_scene_origin", """
                 {"origin": [120, 64, 210]}
                 """);
         assertEquals(120, moved.getAsJsonArray("scene_origin").get(0).getAsInt());
@@ -157,7 +157,7 @@ class UnconstrainedFreeformModeTest {
         assertTrue(holo.voxels().containsKey(new BlockCoord(115, 64, 206)));
 
         // 6. Export .litematic + apply_to_world + rollback_world_build all succeed without selection
-        JsonObject exported = callTool(handler, "export_litematic", """
+        JsonObject exported = callDomain(handler, "io", "export_litematic", """
                 {"name": "freeform_plaza"}
                 """);
         assertTrue(exported.get("exported").getAsBoolean());
@@ -170,6 +170,13 @@ class UnconstrainedFreeformModeTest {
         JsonObject rolledBack = callTool(handler, "rollback_world_build", "{}");
         assertTrue(rolledBack.get("restored_blocks").getAsInt() > 0);
         assertEquals("minecraft:grass_block", worldBlocks.get(new BlockCoord(115, 64, 206)));
+    }
+
+    private static JsonObject callDomain(McpJsonRpcHandler handler, String domain, String action, String argsJson) {
+        String wrapped = """
+                {"domain":"%s","action":"%s","arguments":%s}
+                """.formatted(domain, action, argsJson);
+        return callTool(handler, "domain_call", wrapped);
     }
 
     private static JsonObject callTool(McpJsonRpcHandler handler, String name, String argsJson) {

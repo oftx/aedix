@@ -57,25 +57,29 @@ class McpJsonRpcHandlerTest {
                 {"jsonrpc":"2.0","method":"notifications/initialized"}
                 """));
 
-        // 3. tools/list (16 core incl. set_scene_origin, scan_world_blocks & fill_world_box + 2 progressive domain tools + capture_preview + imports)
+        // 3. tools/list exposes exactly 7 focused top-level tools (Plan B progressive disclosure)
         JsonObject listResp = parse(handler.handle("""
                 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
                 """));
-        assertEquals(21, listResp.getAsJsonObject("result").getAsJsonArray("tools").size());
+        assertEquals(7, listResp.getAsJsonObject("result").getAsJsonArray("tools").size());
 
-        // 4. preview_voxel_ops -> commit_preview -> get_op_receipt
+        // 4. scene.preview_voxel_ops -> scene.commit_preview
         JsonObject previewResp = parse(handler.handle("""
                 {
                   "jsonrpc":"2.0",
                   "id":3,
                   "method":"tools/call",
                   "params":{
-                    "name":"preview_voxel_ops",
+                    "name":"domain_call",
                     "arguments":{
-                      "op_id":"smoke-op-1",
-                      "expected_revision":0,
-                      "layer_id":"base",
-                      "ops":[{"type":"hollow_box","from":[0,1,0],"to":[3,3,3],"block":"minecraft:stone_bricks"}]
+                      "domain":"scene",
+                      "action":"preview_voxel_ops",
+                      "arguments":{
+                        "op_id":"smoke-op-1",
+                        "expected_revision":0,
+                        "layer_id":"base",
+                        "ops":[{"type":"hollow_box","from":[0,1,0],"to":[3,3,3],"block":"minecraft:stone_bricks"}]
+                      }
                     }
                   }
                 }
@@ -90,8 +94,12 @@ class McpJsonRpcHandlerTest {
                   "id":4,
                   "method":"tools/call",
                   "params":{
-                    "name":"commit_preview",
-                    "arguments":{"op_id":"smoke-op-2","preview_id":"%s","expected_revision":0}
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"scene",
+                      "action":"commit_preview",
+                      "arguments":{"op_id":"smoke-op-2","preview_id":"%s","expected_revision":0}
+                    }
                   }
                 }
                 """.formatted(previewId)));
@@ -123,11 +131,11 @@ class McpJsonRpcHandlerTest {
         service.selection().setPos2(new BlockCoord(11, 75, 11));
         McpJsonRpcHandler handler = new McpJsonRpcHandler(new McpToolRegistry(service));
 
-        // 1. domain_describe (all)
+        // 1. domain_describe (all 7 domains: world, scene, io, script, geometry, palette, lint)
         JsonObject descAll = parse(handler.handle("""
                 {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"domain_describe","arguments":{}}}
                 """));
-        assertEquals(4, descAll.getAsJsonObject("result").getAsJsonObject("structuredContent").getAsJsonArray("domains").size());
+        assertEquals(7, descAll.getAsJsonObject("result").getAsJsonObject("structuredContent").getAsJsonArray("domains").size());
 
         // 2. palette.gradient
         JsonObject gradResp = parse(handler.handle("""
@@ -161,7 +169,7 @@ class McpJsonRpcHandlerTest {
         String previewId = scriptResp.getAsJsonObject("result").getAsJsonObject("structuredContent").get("preview_id").getAsString();
 
         handler.handle("""
-                {"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"commit_preview","arguments":{"op_id":"p4-commit-1","preview_id":"%s"}}}
+                {"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"domain_call","arguments":{"domain":"scene","action":"commit_preview","arguments":{"op_id":"p4-commit-1","preview_id":"%s"}}}}
                 """.formatted(previewId));
 
         // 4. geometry.auto_connect completes upper door half -> commit
@@ -175,7 +183,7 @@ class McpJsonRpcHandlerTest {
         assertEquals(1, autoContent.get("doors_completed").getAsInt());
         String autoPrv = autoContent.get("preview_id").getAsString();
         handler.handle("""
-                {"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"commit_preview","arguments":{"op_id":"p4-commit-2","preview_id":"%s"}}}
+                {"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"domain_call","arguments":{"domain":"scene","action":"commit_preview","arguments":{"op_id":"p4-commit-2","preview_id":"%s"}}}}
                 """.formatted(autoPrv));
 
         // 5. geometry.transform_layer shifts the cabin +2 on X
@@ -187,7 +195,7 @@ class McpJsonRpcHandlerTest {
                 """));
         String xformPrv = xformResp.getAsJsonObject("result").getAsJsonObject("structuredContent").get("preview_id").getAsString();
         handler.handle("""
-                {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"commit_preview","arguments":{"op_id":"p4-commit-3","preview_id":"%s"}}}
+                {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"domain_call","arguments":{"domain":"scene","action":"commit_preview","arguments":{"op_id":"p4-commit-3","preview_id":"%s"}}}}
                 """.formatted(xformPrv));
 
         // 6. lint.check_scene passes cleanly
@@ -311,6 +319,131 @@ class McpJsonRpcHandlerTest {
                 """));
         assertTrue(lockResp.getAsJsonObject("result").get("isError").getAsBoolean());
         assertEquals("WRITE_LOCKED", lockResp.getAsJsonObject("result").getAsJsonObject("structuredContent").get("code").getAsString());
+    }
+
+    @Test
+    void progressiveDisclosureRejectsRemovedToolsSupportsSearchAndScriptOrchestration() {
+        WorldReader fakeWorld = new WorldReader() {
+            @Override public boolean isWorldLoaded() { return true; }
+            @Override public String currentDimensionId() { return "minecraft:overworld"; }
+            @Override public int minBuildY() { return -64; }
+            @Override public int maxBuildY() { return 319; }
+            @Override public String getBlockId(BlockCoord coord) { return coord.y() <= 64 ? "minecraft:grass_block" : "minecraft:air"; }
+            @Override public String getBlockStateString(BlockCoord coord) { return getBlockId(coord); }
+        };
+
+        AedixService service = new AedixService(AedixConfig.defaults(), fakeWorld, MainThreadDispatcher.direct());
+        service.setSceneOrigin(new BlockCoord(0, 64, 0));
+        McpJsonRpcHandler handler = new McpJsonRpcHandler(new McpToolRegistry(service));
+
+        // 1. Removed top-level tools are rejected with a self-healing domain_describe hint
+        for (String removed : List.of("preview_voxel_ops", "get_site_terrain", "export_litematic")) {
+            JsonObject errResp = parse(handler.handle("""
+                    {"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"%s","arguments":{}}}
+                    """.formatted(removed)));
+            JsonObject res = errResp.getAsJsonObject("result");
+            assertTrue(res.get("isError").getAsBoolean(), "Removed tool must fail: " + removed);
+            String msg = res.getAsJsonObject("structuredContent").get("message").getAsString();
+            assertTrue(msg.contains("domain_describe"), "Error should point to domain_describe: " + msg);
+        }
+
+        // 2. domain_describe(query=...) performs keyword discovery across all 7 domains
+        JsonObject searchLitematic = parse(handler.handle("""
+                {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"domain_describe","arguments":{"query":"litematic"}}}
+                """));
+        JsonObject litSc = searchLitematic.getAsJsonObject("result").getAsJsonObject("structuredContent");
+        assertTrue(litSc.get("match_count").getAsInt() >= 2);
+        assertTrue(litSc.getAsJsonArray("matches").toString().contains("import_litematic"));
+        assertTrue(litSc.getAsJsonArray("matches").toString().contains("export_litematic"));
+
+        JsonObject searchTerrain = parse(handler.handle("""
+                {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"domain_describe","arguments":{"query":"terrain"}}}
+                """));
+        JsonObject terSc = searchTerrain.getAsJsonObject("result").getAsJsonObject("structuredContent");
+        assertTrue(terSc.get("match_count").getAsInt() >= 1);
+        assertTrue(terSc.getAsJsonArray("matches").toString().contains("get_site_terrain"));
+
+        // 3. script.run_script with auto_commit=true, include_lint=true, paletteGradient & paletteFamily
+        JsonObject scriptResp = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":43,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"script",
+                      "action":"run_script",
+                      "arguments":{
+                        "op_id":"pd-script-1",
+                        "layer_id":"grad_wall",
+                        "auto_commit":true,
+                        "include_lint":true,
+                        "script":"let grad = paletteGradient('minecraft:deepslate_bricks', 'minecraft:calcite', 3); let stair = paletteFamily('minecraft:oak_planks', 'stairs'); for i in range(0, len(grad)) { set(i, 1, 0, grad[i]); } set(0, 2, 0, stair);"
+                      }
+                    }
+                  }
+                }
+                """));
+        JsonObject sc = scriptResp.getAsJsonObject("result").getAsJsonObject("structuredContent");
+        assertFalse(scriptResp.getAsJsonObject("result").get("isError").getAsBoolean());
+        assertTrue(sc.get("committed").getAsBoolean());
+        assertEquals(1, sc.get("scene_revision").getAsInt());
+        assertTrue(sc.has("lint_warning_count"));
+        assertEquals(4, service.scene().mergedBlocks().size());
+        assertTrue(service.scene().mergedBlocks().get(new BlockCoord(0, 2, 0)).startsWith("minecraft:oak_stairs"));
+
+        // 4. Strict-schema compatibility: domain_call accepts arguments_json (even alongside forced empty arguments:{})
+        //    and JSON-string arguments; all array tool schemas declare explicit items.
+        JsonObject toolsList = parse(handler.handle("""
+                {"jsonrpc":"2.0","id":44,"method":"tools/list"}
+                """));
+        for (var el : toolsList.getAsJsonObject("result").getAsJsonArray("tools")) {
+            JsonObject tool = el.getAsJsonObject();
+            String tName = tool.get("name").getAsString();
+            JsonObject props = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+            for (var entry : props.entrySet()) {
+                JsonObject propSchema = entry.getValue().getAsJsonObject();
+                if ("array".equals(propSchema.get("type").getAsString())) {
+                    assertTrue(propSchema.has("items"), tName + "." + entry.getKey() + " array schema must declare items");
+                }
+            }
+            if ("domain_call".equals(tName)) {
+                assertTrue(props.getAsJsonObject("arguments").get("additionalProperties").getAsBoolean());
+                assertEquals("string", props.getAsJsonObject("arguments_json").get("type").getAsString());
+            }
+        }
+
+        JsonObject jsonStrOriginResp = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":45,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"world",
+                      "action":"set_scene_origin",
+                      "arguments":{},
+                      "arguments_json":"{\\"origin\\":[12,64,-8]}"
+                    }
+                  }
+                }
+                """));
+        assertFalse(jsonStrOriginResp.getAsJsonObject("result").get("isError").getAsBoolean());
+        assertEquals(new BlockCoord(12, 64, -8), service.effectiveOrigin());
+
+        JsonObject directStrArgResp = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":46,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"world",
+                      "action":"set_scene_origin",
+                      "arguments":"{\\"origin\\":[20,65,30]}"
+                    }
+                  }
+                }
+                """));
+        assertFalse(directStrArgResp.getAsJsonObject("result").get("isError").getAsBoolean());
+        assertEquals(new BlockCoord(20, 65, 30), service.effectiveOrigin());
     }
 
     private static JsonObject parse(String json) {

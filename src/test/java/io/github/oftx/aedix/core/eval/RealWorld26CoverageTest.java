@@ -112,10 +112,10 @@ class RealWorld26CoverageTest {
         service.setSceneOrigin(bestSite);
         McpJsonRpcHandler handler = new McpJsonRpcHandler(new McpToolRegistry(service));
 
-        String baseTerrain = callTool(handler, "get_site_terrain", String.format(Locale.ROOT,
+        String baseTerrain = callDomain(handler, "world", "get_site_terrain", String.format(Locale.ROOT,
                 "{\"center\":[%d,%d,%d],\"radius\":15,\"include_site_analysis\":false,\"include_raw_grid\":true}",
                 bestSite.x(), bestSite.y(), bestSite.z()));
-        String optTerrain = callTool(handler, "get_site_terrain", String.format(Locale.ROOT,
+        String optTerrain = callDomain(handler, "world", "get_site_terrain", String.format(Locale.ROOT,
                 "{\"center\":[%d,%d,%d],\"radius\":15,\"include_site_analysis\":true,\"include_raw_grid\":false}",
                 bestSite.x(), bestSite.y(), bestSite.z()));
         JsonObject analysis = extractStructured(optTerrain).getAsJsonObject("site_analysis");
@@ -231,11 +231,11 @@ class RealWorld26CoverageTest {
                 new BlockCoord(bestVillageSite.x() - 12, bestVillageSite.y() - 4, bestVillageSite.z() - 12),
                 new BlockCoord(bestVillageSite.x() + 12, bestVillageSite.y() + 12, bestVillageSite.z() + 12)
         );
-        String baseScan = callTool(handler, "scan_world_blocks", String.format(Locale.ROOT,
+        String baseScan = callDomain(handler, "world", "scan_world_blocks", String.format(Locale.ROOT,
                 "{\"min\":[%d,%d,%d],\"max\":[%d,%d,%d],\"surface_only\":false,\"format\":\"points\"}",
                 scanBox.min().x(), scanBox.min().y(), scanBox.min().z(),
                 scanBox.max().x(), scanBox.max().y(), scanBox.max().z()));
-        String optScan = callTool(handler, "scan_world_blocks", String.format(Locale.ROOT,
+        String optScan = callDomain(handler, "world", "scan_world_blocks", String.format(Locale.ROOT,
                 "{\"min\":[%d,%d,%d],\"max\":[%d,%d,%d],\"surface_only\":true,\"format\":\"cuboids\"}",
                 scanBox.min().x(), scanBox.min().y(), scanBox.min().z(),
                 scanBox.max().x(), scanBox.max().y(), scanBox.max().z()));
@@ -260,7 +260,7 @@ class RealWorld26CoverageTest {
                 new BlockCoord(bestVillageSite.x() - 8, bestVillageSite.y() - 2, bestVillageSite.z() - 8),
                 new BlockCoord(bestVillageSite.x() + 8, bestVillageSite.y() + 10, bestVillageSite.z() + 8)
         );
-        String importResp = callTool(handler, "import_world_region", String.format(Locale.ROOT,
+        String importResp = callDomain(handler, "io", "import_world_region", String.format(Locale.ROOT,
                 "{\"min\":[%d,%d,%d],\"max\":[%d,%d,%d],\"layer\":\"village_import\",\"include_states\":true,\"auto_commit\":true}",
                 importBox.min().x(), importBox.min().y(), importBox.min().z(),
                 importBox.max().x(), importBox.max().y(), importBox.max().z()));
@@ -469,6 +469,13 @@ class RealWorld26CoverageTest {
             }
         }
         return null;
+    }
+
+    private static String callDomain(McpJsonRpcHandler handler, String domain, String action, String argsJson) {
+        String wrapped = String.format(Locale.ROOT,
+                "{\"domain\":\"%s\",\"action\":\"%s\",\"arguments\":%s}",
+                domain, action, argsJson);
+        return callTool(handler, "domain_call", wrapped);
     }
 
     private static String callTool(McpJsonRpcHandler handler, String name, String argsJson) {

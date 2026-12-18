@@ -975,6 +975,38 @@ public final class AedixScriptEngine {
                     int idx = Math.min(list.size() - 1, (int) (n * list.size()));
                     return asStr(list.get(idx));
                 }
+                case "paletteGradient" -> {
+                    if (args.size() < 2 || args.size() > 5) {
+                        throw new AedixException(ErrorCode.SCRIPT_ERROR,
+                                "paletteGradient expects 2 to 5 arguments: (fromBlock, toBlock[, steps, scope, tag])");
+                    }
+                    String from = asStr(args.get(0));
+                    String to = asStr(args.get(1));
+                    int steps = args.size() >= 3 ? asInt(args.get(2)) : 5;
+                    String scope = args.size() >= 4 && args.get(3) != null ? asStr(args.get(3)) : "survival";
+                    String tag = args.size() >= 5 && args.get(4) != null ? asStr(args.get(4)) : null;
+                    Map<String, Object> grad = io.github.oftx.aedix.core.palette.PaletteService.gradient(from, to, steps, scope, tag);
+                    @SuppressWarnings("unchecked")
+                    List<String> blocks = (List<String>) grad.get("blocks");
+                    return new ArrayList<Object>(blocks);
+                }
+                case "paletteFamily" -> {
+                    reqArgs(name, args, 2);
+                    String block = asStr(args.get(0));
+                    String variant = asStr(args.get(1)).trim().toLowerCase();
+                    Map<String, Object> fam = io.github.oftx.aedix.core.palette.PaletteService.family(block);
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> variants = (Map<String, String>) fam.get("variants");
+                    if (variants != null && variants.containsKey(variant)) {
+                        return variants.get(variant);
+                    }
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> fallbacks = (Map<String, String>) fam.get("color_matched_fallbacks");
+                    if (fallbacks != null && fallbacks.containsKey(variant)) {
+                        return fallbacks.get(variant);
+                    }
+                    return "";
+                }
                 case "noise2d" -> {
                     reqArgs(name, args, 2);
                     return hashNoise(asInt(args.get(0)), 0, asInt(args.get(1)));

@@ -248,7 +248,7 @@ class RealWorld26ExhaustiveSuiteTest {
         AedixService service = new AedixService(AedixConfig.defaults(), nether, MainThreadDispatcher.direct());
         service.setSceneOrigin(netherFloor);
         McpJsonRpcHandler handler = new McpJsonRpcHandler(new McpToolRegistry(service));
-        String optScan = callTool(handler, "scan_world_blocks", String.format(Locale.ROOT,
+        String optScan = callDomain(handler, "world", "scan_world_blocks", String.format(Locale.ROOT,
                 "{\"min\":[%d,%d,%d],\"max\":[%d,%d,%d],\"surface_only\":true,\"format\":\"cuboids\"}",
                 netherFloor.x() - 8, netherFloor.y() - 2, netherFloor.z() - 8,
                 netherFloor.x() + 8, netherFloor.y() + 10, netherFloor.z() + 8));
@@ -354,7 +354,7 @@ class RealWorld26ExhaustiveSuiteTest {
                 new BlockCoord(portal.x() - 10, Math.max(world.minBuildY(), portal.y() - 8), portal.z() - 10),
                 new BlockCoord(portal.x() + 10, Math.min(world.maxBuildY(), portal.y() + 14), portal.z() + 10)
         );
-        String scanResp = callTool(handler, "scan_world_blocks", String.format(Locale.ROOT,
+        String scanResp = callDomain(handler, "world", "scan_world_blocks", String.format(Locale.ROOT,
                 "{\"min\":[%d,%d,%d],\"max\":[%d,%d,%d],\"surface_only\":true,\"format\":\"cuboids\"}",
                 scanBox.min().x(), scanBox.min().y(), scanBox.min().z(),
                 scanBox.max().x(), scanBox.max().y(), scanBox.max().z()));
@@ -635,6 +635,13 @@ class RealWorld26ExhaustiveSuiteTest {
             }
         }
         return null;
+    }
+
+    private static String callDomain(McpJsonRpcHandler handler, String domain, String action, String argsJson) {
+        String wrapped = String.format(Locale.ROOT,
+                "{\"domain\":\"%s\",\"action\":\"%s\",\"arguments\":%s}",
+                domain, action, argsJson);
+        return callTool(handler, "domain_call", wrapped);
     }
 
     private static String callTool(McpJsonRpcHandler handler, String name, String argsJson) {

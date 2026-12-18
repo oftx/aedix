@@ -56,26 +56,26 @@ class PerceptionEvalBaselineTest {
             service.setSceneOrigin(sc.origin());
             McpJsonRpcHandler handler = new McpJsonRpcHandler(new McpToolRegistry(service));
 
-            // 1A. Baseline get_site_terrain (raw grid only, no site analysis)
+            // 1A. Baseline world.get_site_terrain (raw grid only, no site analysis)
             String baseTerrainResp = handler.handle("""
                     {
                       "jsonrpc":"2.0","id":1,"method":"tools/call",
-                      "params":{"name":"get_site_terrain","arguments":{
+                      "params":{"name":"domain_call","arguments":{"domain":"world","action":"get_site_terrain","arguments":{
                         "center":[16,64,16],"radius":15,
                         "include_site_analysis":false,"include_raw_grid":true
-                      }}
+                      }}}
                     }
                     """);
 
-            // 1B. Upgraded get_site_terrain (semantic site analysis, compact mode without raw grid)
+            // 1B. Upgraded world.get_site_terrain (semantic site analysis, compact mode without raw grid)
             long t0 = System.nanoTime();
             String newTerrainResp = handler.handle("""
                     {
                       "jsonrpc":"2.0","id":2,"method":"tools/call",
-                      "params":{"name":"get_site_terrain","arguments":{
+                      "params":{"name":"domain_call","arguments":{"domain":"world","action":"get_site_terrain","arguments":{
                         "center":[16,64,16],"radius":15,
                         "include_site_analysis":true,"include_raw_grid":false
-                      }}
+                      }}}
                     }
                     """);
             long newTerrainMs = (System.nanoTime() - t0) / 1_000_000L;
@@ -88,14 +88,14 @@ class PerceptionEvalBaselineTest {
             int detOverhang = analysis.get("overhang_columns").getAsInt();
             int flatPatches = analysis.getAsJsonArray("flat_patches").size();
 
-            // 2A. Baseline scan_world_blocks (full non-air points)
+            // 2A. Baseline world.scan_world_blocks (full non-air points)
             String baseScanReq = String.format(Locale.ROOT, """
                     {
                       "jsonrpc":"2.0","id":3,"method":"tools/call",
-                      "params":{"name":"scan_world_blocks","arguments":{
+                      "params":{"name":"domain_call","arguments":{"domain":"world","action":"scan_world_blocks","arguments":{
                         "min":[%d,%d,%d],"max":[%d,%d,%d],
                         "surface_only":false,"format":"points"
-                      }}
+                      }}}
                     }
                     """,
                     sc.scanBox().min().x(), sc.scanBox().min().y(), sc.scanBox().min().z(),
@@ -103,14 +103,14 @@ class PerceptionEvalBaselineTest {
             String baseScanResp = handler.handle(baseScanReq);
             JsonObject baseScanSc = extractStructuredContent(baseScanResp);
 
-            // 2B. Upgraded scan_world_blocks (surface_only + lossless cuboids)
+            // 2B. Upgraded world.scan_world_blocks (surface_only + lossless cuboids)
             String newScanReq = String.format(Locale.ROOT, """
                     {
                       "jsonrpc":"2.0","id":4,"method":"tools/call",
-                      "params":{"name":"scan_world_blocks","arguments":{
+                      "params":{"name":"domain_call","arguments":{"domain":"world","action":"scan_world_blocks","arguments":{
                         "min":[%d,%d,%d],"max":[%d,%d,%d],
                         "surface_only":true,"format":"cuboids"
-                      }}
+                      }}}
                     }
                     """,
                     sc.scanBox().min().x(), sc.scanBox().min().y(), sc.scanBox().min().z(),

@@ -102,7 +102,9 @@ public final class AedixClientCommands {
                         .then(ClientCommands.literal("terrain")
                                 .executes(ctx -> terrain(ctx.getSource())))
                         .then(ClientCommands.literal("scene")
-                                .executes(ctx -> sceneInfo(ctx.getSource())))
+                                .executes(ctx -> sceneInfo(ctx.getSource()))
+                                .then(ClientCommands.literal("clear")
+                                        .executes(ctx -> sceneClear(ctx.getSource()))))
                         .then(ClientCommands.literal("holo")
                                 .executes(ctx -> holoStatus(ctx.getSource()))
                                 .then(ClientCommands.literal("on")
@@ -408,6 +410,20 @@ public final class AedixClientCommands {
                 + " | redo=" + s.redoDepth()
                 + " | pendingPreviews=" + s.pendingPreviewIds().size();
         source.sendFeedback(Component.literal(msg).withStyle(ChatFormatting.AQUA));
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int sceneClear(FabricClientCommandSource source) {
+        var scene = AedixClientMod.service().scene();
+        SceneSummary before = scene.summary();
+        if (before.totalVoxels() == 0 && before.pendingPreviewIds().isEmpty()) {
+            source.sendFeedback(Component.literal("[Aedix Scene] Scene is already empty.").withStyle(ChatFormatting.GRAY));
+            return Command.SINGLE_SUCCESS;
+        }
+        Map<String, Object> res = scene.clear("client-clear-" + System.nanoTime(), null);
+        String msg = "[Aedix Scene] Cleared " + before.totalVoxels() + " voxels and "
+                + before.pendingPreviewIds().size() + " pending previews (rev=" + res.get("scene_revision") + ").";
+        source.sendFeedback(Component.literal(msg).withStyle(ChatFormatting.YELLOW));
         return Command.SINGLE_SUCCESS;
     }
 

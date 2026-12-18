@@ -105,7 +105,7 @@ public final class McpJsonRpcHandler {
         res.put("protocolVersion", clientProtocol);
         res.put("capabilities", capabilities);
         res.put("serverInfo", serverInfo);
-        res.put("instructions", "Aedix Minecraft 26.3 client MCP server. Read get_session_status and get_site_terrain first, stage edits with preview_voxel_ops using unique op_id and expected_revision, then commit_preview or discard_preview.");
+        res.put("instructions", "Aedix Minecraft 26.3 client MCP server (7 top-level tools + 7 progressive domains). Start with get_session_status, discover and invoke capabilities via domain_describe and domain_call (domains: world, scene, io, script, geometry, palette, lint), inspect visually with capture_preview, and apply live-world changes with apply_to_world / fill_world_box / rollback_world_build.");
         return res;
     }
 

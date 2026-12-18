@@ -130,10 +130,14 @@ class WorldBlockScannerTest {
                   "id":1,
                   "method":"tools/call",
                   "params":{
-                    "name":"scan_world_blocks",
+                    "name":"domain_call",
                     "arguments":{
-                      "min":[10,70,20],
-                      "max":[12,72,20]
+                      "domain":"world",
+                      "action":"scan_world_blocks",
+                      "arguments":{
+                        "min":[10,70,20],
+                        "max":[12,72,20]
+                      }
                     }
                   }
                 }

@@ -444,6 +444,75 @@ class McpJsonRpcHandlerTest {
                 """));
         assertFalse(directStrArgResp.getAsJsonObject("result").get("isError").getAsBoolean());
         assertEquals(new BlockCoord(20, 65, 30), service.effectiveOrigin());
+
+        // 5. Reusing the same op_id across preview_voxel_ops -> commit_preview commits cleanly (no receipt collision)
+        JsonObject reusedPrev = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":47,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"scene",
+                      "action":"preview_voxel_ops",
+                      "arguments_json":"{\\"op_id\\":\\"shared-tx-01\\",\\"layer_id\\":\\"box\\",\\"ops\\":[{\\"type\\":\\"set_block\\",\\"pos\\":[5,1,5],\\"block\\":\\"minecraft:oak_planks\\"}]}"
+                    }
+                  }
+                }
+                """));
+        String sharedPreviewId = reusedPrev.getAsJsonObject("result").getAsJsonObject("structuredContent").get("preview_id").getAsString();
+
+        JsonObject reusedCommit = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":48,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"scene",
+                      "action":"commit_preview",
+                      "arguments_json":"{\\"op_id\\":\\"shared-tx-01\\",\\"preview_id\\":\\"%s\\"}"
+                    }
+                  }
+                }
+                """.formatted(sharedPreviewId)));
+        JsonObject commitSc = reusedCommit.getAsJsonObject("result").getAsJsonObject("structuredContent");
+        assertTrue(commitSc.get("committed").getAsBoolean());
+        assertEquals(2, commitSc.get("scene_revision").getAsInt());
+        assertTrue(service.scene().summary().pendingPreviewIds().isEmpty());
+
+        // Calling commit_preview again with the same op_id remains idempotent
+        JsonObject idempotentCommit = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":49,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"scene",
+                      "action":"commit_preview",
+                      "arguments_json":"{\\"op_id\\":\\"shared-tx-01\\",\\"preview_id\\":\\"%s\\"}"
+                    }
+                  }
+                }
+                """.formatted(sharedPreviewId)));
+        assertFalse(idempotentCommit.getAsJsonObject("result").get("isError").getAsBoolean());
+        assertTrue(idempotentCommit.getAsJsonObject("result").getAsJsonObject("structuredContent").get("committed").getAsBoolean());
+
+        // get_op_receipt returns the latest receipt (commit_preview) for shared-tx-01
+        JsonObject receiptResp = parse(handler.handle("""
+                {
+                  "jsonrpc":"2.0","id":50,"method":"tools/call",
+                  "params":{
+                    "name":"domain_call",
+                    "arguments":{
+                      "domain":"scene",
+                      "action":"get_op_receipt",
+                      "arguments_json":"{\\"op_id\\":\\"shared-tx-01\\"}"
+                    }
+                  }
+                }
+                """));
+        JsonObject receiptSc = receiptResp.getAsJsonObject("result").getAsJsonObject("structuredContent");
+        assertTrue(receiptSc.get("found").getAsBoolean());
+        assertEquals("commit_preview", receiptSc.get("action").getAsString());
     }
 
     private static JsonObject parse(String json) {

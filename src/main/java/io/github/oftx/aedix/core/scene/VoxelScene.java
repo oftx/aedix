@@ -66,7 +66,18 @@ public final class VoxelScene {
         if (opId == null || opId.isBlank()) {
             return Optional.empty();
         }
-        return Optional.ofNullable(opReceipts.get(opId.trim()));
+        String clean = opId.trim();
+        OpReceipt exact = opReceipts.get(clean);
+        if (exact != null) {
+            return Optional.of(exact);
+        }
+        OpReceipt latest = null;
+        for (OpReceipt r : opReceipts.values()) {
+            if (clean.equals(r.opId())) {
+                latest = r;
+            }
+        }
+        return Optional.ofNullable(latest);
     }
 
     public synchronized Map<String, Object> previewOps(
@@ -106,7 +117,7 @@ public final class VoxelScene {
             java.util.function.Function<Map<BlockCoord, String>, Map<BlockCoord, String>> postProcessor
     ) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("preview_voxel_ops", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -216,7 +227,8 @@ public final class VoxelScene {
             List<String> extraWarnings
     ) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        String resolvedAction = (actionName == null || actionName.isBlank()) ? "preview_block_map" : actionName.trim();
+        OpReceipt existing = findExistingReceipt(resolvedAction, cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -292,7 +304,7 @@ public final class VoxelScene {
         result.put("layer_total_blocks", proposed.size());
         result.put("warnings", candidate.warnings());
 
-        recordReceipt(cleanOpId, actionName == null || actionName.isBlank() ? "preview_block_map" : actionName, result);
+        recordReceipt(cleanOpId, resolvedAction, result);
         return result;
     }
 
@@ -328,7 +340,7 @@ public final class VoxelScene {
             BlockCoord origin
     ) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("commit_preview", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -379,7 +391,7 @@ public final class VoxelScene {
 
     public synchronized Map<String, Object> discardPreview(String opId, String previewId) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("discard_preview", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -404,7 +416,7 @@ public final class VoxelScene {
 
     public synchronized Map<String, Object> undo(String opId, Long expectedRevision) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("undo_scene", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -439,7 +451,7 @@ public final class VoxelScene {
 
     public synchronized Map<String, Object> redo(String opId, Long expectedRevision) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("redo_scene", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -474,7 +486,7 @@ public final class VoxelScene {
 
     public synchronized Map<String, Object> clear(String opId, Long expectedRevision) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("clear_scene", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -515,7 +527,7 @@ public final class VoxelScene {
             BlockCoord origin
     ) {
         String cleanOpId = requireOpId(opId);
-        OpReceipt existing = opReceipts.get(cleanOpId);
+        OpReceipt existing = findExistingReceipt("transform_scene", cleanOpId);
         if (existing != null) {
             return existing.result();
         }
@@ -860,7 +872,15 @@ public final class VoxelScene {
         return copy;
     }
 
+    private OpReceipt findExistingReceipt(String action, String cleanOpId) {
+        return opReceipts.get(receiptKey(action, cleanOpId));
+    }
+
+    private static String receiptKey(String action, String cleanOpId) {
+        return action + ":" + cleanOpId;
+    }
+
     private void recordReceipt(String opId, String action, Map<String, Object> result) {
-        opReceipts.put(opId, new OpReceipt(opId, action, revision, Collections.unmodifiableMap(new LinkedHashMap<>(result)), System.currentTimeMillis()));
+        opReceipts.put(receiptKey(action, opId), new OpReceipt(opId, action, revision, Collections.unmodifiableMap(new LinkedHashMap<>(result)), System.currentTimeMillis()));
     }
 }
